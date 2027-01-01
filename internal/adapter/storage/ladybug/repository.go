@@ -18,6 +18,9 @@ type store interface {
 	GetCard(ctx context.Context, id string) (domain.Card, error)
 	CountCards(ctx context.Context) (int, error)
 	LastUpdated(ctx context.Context) (time.Time, error)
+	IndexGame(ctx context.Context, input domain.GraphGameInput) error
+	FindSimilarActions(ctx context.Context, embedding []float32, limit int) ([]domain.SimilarAction, error)
+	IndexCards(ctx context.Context, cards []domain.CardEmbedding) error
 	Close() error
 }
 
@@ -76,4 +79,35 @@ func (r *Repository) CountCards(ctx context.Context) (int, error) {
 // LastUpdated returns the timestamp of the most recent card sync.
 func (r *Repository) LastUpdated(ctx context.Context) (time.Time, error) {
 	return r.backend.LastUpdated(ctx)
+}
+
+// IndexGame indexes a match, its archetype matchup, and state/action/card vector nodes into graph.db.
+func (r *Repository) IndexGame(ctx context.Context, input domain.GraphGameInput) error {
+	for _, st := range input.States {
+		if len(st.Embedding) != domain.EmbeddingDimensions {
+			return domain.ErrInvalidEmbeddingDimension
+		}
+	}
+	return r.backend.IndexGame(ctx, input)
+}
+
+// FindSimilarActions queries graph.db for the top-k most similar game states by cosine similarity.
+func (r *Repository) FindSimilarActions(ctx context.Context, embedding []float32, limit int) ([]domain.SimilarAction, error) {
+	if len(embedding) != domain.EmbeddingDimensions {
+		return nil, domain.ErrInvalidEmbeddingDimension
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	return r.backend.FindSimilarActions(ctx, embedding, limit)
+}
+
+// IndexCards indexes card embeddings into graph.db.
+func (r *Repository) IndexCards(ctx context.Context, cards []domain.CardEmbedding) error {
+	for _, c := range cards {
+		if len(c.Embedding) != domain.EmbeddingDimensions {
+			return domain.ErrInvalidEmbeddingDimension
+		}
+	}
+	return r.backend.IndexCards(ctx, cards)
 }

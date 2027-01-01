@@ -26,7 +26,7 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "monitor",
-		Short: "Monitor Hearthstone logs in real time (Standard format & latest pack)",
+		Short: "Monitor Hearthstone logs in real time across all formats",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if deps.MonitorUC == nil {
 				return fmt.Errorf("monitor use case is not configured")
@@ -56,10 +56,11 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 
 			go func() {
 				err := deps.MonitorUC.Run(ctx, usecase.MonitorConfig{
-					LogDir:         logDir,
-					LocalDB:        localDB,
-					Verbose:        verbose,
-					LatestPackCode: packCode,
+					LogDir:          logDir,
+					LocalDB:         localDB,
+					Verbose:         verbose,
+					LatestPackCode:  packCode,
+					CompatiblePatch: deps.CompatiblePatch,
 				}, eventsCh)
 				program.Send(tui.DoneMsg{Err: err})
 			}()
@@ -85,7 +86,7 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&localDB, "local-db", false, "Persist Standard game replays to embedded LadyBugDB")
+	cmd.Flags().BoolVar(&localDB, "local-db", false, "Persist game telemetry and replays to dual-engine local storage (games.db + graph.db)")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Enable verbose event output")
 	cmd.Flags().StringVar(&logDir, "log-dir", "", "Override Hearthstone Logs directory")
 	cmd.Flags().StringVar(&packCode, "pack", domain.DefaultLatestPackCode, "Target Hearthstone pack code")

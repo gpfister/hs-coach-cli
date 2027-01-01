@@ -26,6 +26,15 @@ var (
 	reTagGameComplete = regexp.MustCompile(`TAG_CHANGE\s+Entity=GameEntity\s+tag=STATE\s+value=COMPLETE\b`)
 	reBlockPlay       = regexp.MustCompile(`BLOCK_START\s+BlockType=PLAY\b`)
 	reTagZoneHand     = regexp.MustCompile(`TAG_CHANGE\s+.*tag=ZONE\s+value=HAND\b`)
+	reZone            = regexp.MustCompile(`(?:Zone|ZONE|tag=ZONE\s+value)=([A-Za-z0-9_]+)`)
+	reCreator         = regexp.MustCompile(`(?:Creator|CREATOR)=([A-Za-z0-9_#-]+)`)
+	reCreatorDBID     = regexp.MustCompile(`(?:CreatorDBID|CREATOR_DBID)=(\d+)`)
+	reManaAvailable   = regexp.MustCompile(`ManaAvailable=(\d+)`)
+	reManaSpent       = regexp.MustCompile(`ManaSpent=(\d+)`)
+	reDamageDealt     = regexp.MustCompile(`DamageDealt=(\d+)`)
+	rePatch           = regexp.MustCompile(`(?:Patch|HearthstonePatch)=([0-9]+(?:\.[0-9]+)+)`)
+	reOpponent        = regexp.MustCompile(`Opponent=([A-Za-z0-9_#-]+)`)
+	reResult          = regexp.MustCompile(`Result=([A-Za-z0-9_]+)`)
 )
 
 type parserState struct {
@@ -107,6 +116,8 @@ func (s *parserState) applyGameMetadata(trimmed string) {
 	}
 	if s.activeGameType == "GT_CASUAL" && s.activeFormat != domain.FormatWild {
 		s.activeFormat = domain.FormatCasual
+	} else if s.activeGameType == "GT_ARENA" {
+		s.activeFormat = domain.FormatArena
 	}
 	if m := rePack.FindStringSubmatch(trimmed); len(m) == 2 {
 		s.activePack = m[1]
@@ -171,7 +182,7 @@ func (s *parserState) buildEvent(
 	cardName string,
 ) domain.GameEvent {
 	now := time.Now().UTC()
-	return domain.GameEvent{
+	ev := domain.GameEvent{
 		ID:        fmt.Sprintf("ev-%d", now.UnixNano()),
 		ReplayID:  s.activeReplay,
 		Type:      evType,
@@ -184,6 +195,8 @@ func (s *parserState) buildEvent(
 		Message:   message,
 		Timestamp: now,
 	}
+	applyTelemetryFields(message, &ev)
+	return ev
 }
 
 // ParseLogLine parses a single Hearthstone Power.log line into a GameEvent.
@@ -250,7 +263,7 @@ func parseSyntheticLine(
 	cardID, cardName, player := extractEntityFields(trimmed)
 
 	now := time.Now().UTC()
-	return domain.GameEvent{
+	ev := domain.GameEvent{
 		ID:        fmt.Sprintf("ev-%d", now.UnixNano()),
 		ReplayID:  replayID,
 		Type:      evType,
@@ -262,7 +275,39 @@ func parseSyntheticLine(
 		CardName:  cardName,
 		Message:   trimmed,
 		Timestamp: now,
-	}, true
+	}
+	applyTelemetryFields(trimmed, &ev)
+	return ev, true
+}
+
+func applyTelemetryFields(trimmed string, ev *domain.GameEvent) {
+	if m := reZone.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.Zone = strings.ToUpper(m[1])
+	}
+	if m := reCreator.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.Creator = m[1]
+	}
+	if m := reCreatorDBID.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.CreatorDBID, _ = strconv.Atoi(m[1])
+	}
+	if m := reManaAvailable.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.ManaAvailable, _ = strconv.Atoi(m[1])
+	}
+	if m := reManaSpent.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.ManaSpent, _ = strconv.Atoi(m[1])
+	}
+	if m := reDamageDealt.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.DamageDealt, _ = strconv.Atoi(m[1])
+	}
+	if m := rePatch.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.PatchVersion = m[1]
+	}
+	if m := reOpponent.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.Opponent = m[1]
+	}
+	if m := reResult.FindStringSubmatch(trimmed); len(m) == 2 {
+		ev.Result = strings.ToUpper(m[1])
+	}
 }
 
 func extractEntityFields(trimmed string) (cardID string, cardName string, player string) {
@@ -311,6 +356,10 @@ func parseFormat(raw string) domain.Format {
 		return domain.FormatWild
 	case "CASUAL", "FT_CASUAL":
 		return domain.FormatCasual
+	case "TWIST", "FT_TWIST":
+		return domain.FormatTwist
+	case "ARENA", "FT_ARENA":
+		return domain.FormatArena
 	default:
 		return domain.FormatUnknown
 	}

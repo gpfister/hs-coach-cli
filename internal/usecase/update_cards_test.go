@@ -87,3 +87,23 @@ func TestUpdateCardsUseCase_CheckFreshnessAndSync(t *testing.T) {
 		t.Fatalf("expected fresh=true at %v, got fresh=%v at %v", now, fresh, lastUp)
 	}
 }
+
+func TestUpdateCardsUseCase_OfflineBackfillWarning(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	sqlRepo := newFakeCardRepo()
+	client := &fakeCardSyncClient{
+		cards: []domain.Card{{ID: "CS2_029", Name: "Fireball", Collectible: true}},
+	}
+
+	// Wire a real BackfillUseCase with offline LM Studio to verify non-fatal warning.
+	bf := usecase.NewBackfillUseCase(nil, nil, &toggleEmbeddingClient{offline: true}, func() time.Time { return now })
+	uc := usecase.NewUpdateCardsUseCase(client, sqlRepo, func() time.Time { return now }, usecase.WithCardBackfill(bf))
+
+	count, warning, err := uc.SyncWithBackfill(context.Background())
+	if err != nil {
+		t.Fatalf("expected non-fatal sync when LM Studio is offline, got err=%v", err)
+	}
+	if count != 1 || warning == "" {
+		t.Fatalf("expected count=1 and non-empty warning, got count=%d warning=%q", count, warning)
+	}
+}

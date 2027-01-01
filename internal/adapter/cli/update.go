@@ -24,11 +24,14 @@ func newUpdateCmd(deps Dependencies) *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintln(out, "Syncing Hearthstone card metadata from api.hearthstonejson.com...")
-			count, err := deps.UpdateCardsUC.Sync(cmd.Context())
+			count, warning, err := deps.UpdateCardsUC.SyncWithBackfill(cmd.Context())
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(out, "Successfully synchronized %d collectible cards into local LadyBugDB.\n", count)
+			_, _ = fmt.Fprintf(out, "Successfully synchronized %d collectible cards into local SQLite (games.db).\n", count)
+			if warning != "" {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", warning)
+			}
 			return nil
 		},
 	}

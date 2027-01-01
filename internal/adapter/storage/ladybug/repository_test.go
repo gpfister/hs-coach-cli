@@ -58,3 +58,52 @@ func TestRepository_ReplaysAndCardsPersistence(t *testing.T) {
 		t.Fatalf("expected lastUpdated=%v, got %v err=%v", now, lastUp, err)
 	}
 }
+
+func TestRepository_GraphStore_IndexAndFindSimilarActions(t *testing.T) {
+	repo, err := ladybug.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open error: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := context.Background()
+	embA := make([]float32, domain.EmbeddingDimensions)
+	embA[0] = 1.0
+	embB := make([]float32, domain.EmbeddingDimensions)
+	embB[1] = 1.0
+
+	err = repo.IndexGame(ctx, domain.GraphGameInput{
+		Game: domain.GameRecord{
+			GameID: "g1",
+			Format: domain.FormatStandard,
+		},
+		PlayerArchetype:   "Control Mage",
+		OpponentArchetype: "Aggro Hunter",
+		States: []domain.StateNode{
+			{StateID: "s1", GameID: "g1", TurnNumber: 1, ActionName: "PLAY_FIREBALL", Embedding: embA},
+			{StateID: "s2", GameID: "g1", TurnNumber: 2, ActionName: "HERO_POWER", Embedding: embB},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IndexGame error: %v", err)
+	}
+
+	similar, err := repo.FindSimilarActions(ctx, embA, 1)
+	if err != nil {
+		t.Fatalf("FindSimilarActions error: %v", err)
+	}
+	if len(similar) != 1 || similar[0].StateID != "s1" || similar[0].ActionName != "PLAY_FIREBALL" {
+		t.Fatalf("unexpected similar actions: %+v", similar)
+	}
+
+	if err := repo.IndexCards(ctx, []domain.CardEmbedding{
+		{Card: domain.Card{ID: "CS2_029", Name: "Fireball"}, Embedding: embA},
+	}); err != nil {
+		t.Fatalf("IndexCards error: %v", err)
+	}
+
+	badEmb := []float32{1.0, 2.0}
+	if _, err := repo.FindSimilarActions(ctx, badEmb, 1); err != domain.ErrInvalidEmbeddingDimension {
+		t.Fatalf("expected ErrInvalidEmbeddingDimension, got %v", err)
+	}
+}

@@ -20,4 +20,10 @@ var (
 	ErrCardDBStale = errors.New("local card database is stale or uninitialized")
 	// ErrNotFound indicates a requested entity was not found in storage.
 	ErrNotFound = errors.New("entity not found")
+	// ErrEmbeddingUnavailable indicates the local LM Studio embedding service is unreachable or errored.
+	ErrEmbeddingUnavailable = errors.New("embedding service unavailable")
+	// ErrInvalidEmbeddingDimension indicates an embedding vector does not match the required 384 dimensions.
+	ErrInvalidEmbeddingDimension = errors.New("invalid embedding dimension: expected 384")
+	// ErrPatchMismatch indicates the detected Hearthstone patch differs from the targeted patch.
+	ErrPatchMismatch = errors.New("hearthstone patch mismatch")
 )
