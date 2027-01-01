@@ -31,6 +31,7 @@ type Dependencies struct {
 // NewRootCmd builds the hscli Cobra root command and all subcommands.
 func NewRootCmd(deps Dependencies) *cobra.Command {
 	var openAIAPIURL string
+	var embeddingModel string
 
 	rootCmd := &cobra.Command{
 		Use:   "hscli",
@@ -41,6 +42,7 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
 			if deps.EmbedClient != nil {
 				deps.EmbedClient.SetBaseURL(openAIAPIURL)
+				deps.EmbedClient.SetModel(embeddingModel)
 			}
 		},
 	}
@@ -50,6 +52,12 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 		"openai-api-url",
 		lmstudio.DefaultBaseURL,
 		"OpenAI-compatible LM Studio API base URL for embeddings",
+	)
+	rootCmd.PersistentFlags().StringVar(
+		&embeddingModel,
+		"embedding-model",
+		lmstudio.DefaultModel,
+		"Embedding model name for LM Studio embeddings",
 	)
 
 	rootCmd.AddCommand(
@@ -70,8 +78,8 @@ func runEmbeddingModelCheck(ctx context.Context, errOut io.Writer, deps Dependen
 	if err := deps.EmbedClient.CheckModelAvailability(ctx); err != nil {
 		_, _ = fmt.Fprintf(
 			errOut,
-			"Warning: LM Studio embedding model %q is unavailable at %s (%v). Vector embedding backfill may be skipped; load the model or pass --openai-api-url to override.\n",
-			lmstudio.DefaultModel,
+			"Warning: LM Studio embedding model %q is unavailable at %s (%v). Vector embedding backfill may be skipped; load the model or pass --embedding-model / --openai-api-url to override.\n",
+			deps.EmbedClient.Model(),
 			deps.EmbedClient.BaseURL(),
 			err,
 		)

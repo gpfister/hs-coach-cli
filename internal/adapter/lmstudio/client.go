@@ -20,7 +20,7 @@ const (
 	// DefaultBaseURL is the local LM Studio OpenAI-compatible API base URL.
 	DefaultBaseURL = "http://localhost:1234/v1"
 	// DefaultModel is the local embedding model used for 384-dimensional vectors.
-	DefaultModel = "embeddinggemma-2"
+	DefaultModel = "text-embedding-embeddinggemma-2"
 	// modelCheckTimeout bounds startup availability probes against LM Studio.
 	modelCheckTimeout = 2 * time.Second
 )
@@ -35,15 +35,12 @@ type Client struct {
 
 // NewClient constructs an LM Studio embedding client with explicit defaults.
 func NewClient(baseURL, model string, httpClient *http.Client) *Client {
-	if strings.TrimSpace(model) == "" {
-		model = DefaultModel
-	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &Client{
 		baseURL:    normalizeBaseURL(baseURL),
-		model:      model,
+		model:      normalizeModel(model),
 		httpClient: httpClient,
 	}
 }
@@ -54,6 +51,14 @@ func normalizeBaseURL(baseURL string) string {
 		return DefaultBaseURL
 	}
 	return strings.TrimRight(trimmed, "/")
+}
+
+func normalizeModel(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return DefaultModel
+	}
+	return trimmed
 }
 
 // SetBaseURL updates the OpenAI-compatible base URL, falling back to DefaultBaseURL if empty.
@@ -69,6 +74,21 @@ func (c *Client) BaseURL() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.baseURL
+}
+
+// SetModel updates the embedding model name, falling back to DefaultModel if empty.
+func (c *Client) SetModel(model string) {
+	normalized := normalizeModel(model)
+	c.mu.Lock()
+	c.model = normalized
+	c.mu.Unlock()
+}
+
+// Model returns the configured embedding model name.
+func (c *Client) Model() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.model
 }
 
 type embeddingRequest struct {
@@ -90,7 +110,7 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	}
 
 	reqBody, err := json.Marshal(embeddingRequest{
-		Model: c.model,
+		Model: c.Model(),
 		Input: texts,
 	})
 	if err != nil {
@@ -171,11 +191,12 @@ func (c *Client) CheckModelAvailability(ctx context.Context) error {
 		return fmt.Errorf("%w: decode %s response: %v", domain.ErrEmbeddingUnavailable, endpoint, err)
 	}
 
+	model := c.Model()
 	for _, item := range parsed.Data {
-		if item.ID == c.model {
+		if item.ID == model {
 			return nil
 		}
 	}
 
-	return fmt.Errorf("%w: model %q not found at %s", domain.ErrEmbeddingUnavailable, c.model, endpoint)
+	return fmt.Errorf("%w: model %q not found at %s", domain.ErrEmbeddingUnavailable, model, endpoint)
 }
