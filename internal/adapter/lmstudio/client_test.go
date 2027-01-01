@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +18,8 @@ import (
 )
 
 func TestClient_DefaultModel(t *testing.T) {
-	if lmstudio.DefaultModel != "text-embedding-embeddinggemma-2" {
-		t.Fatalf("expected DefaultModel to be %q, got %q", "text-embedding-embeddinggemma-2", lmstudio.DefaultModel)
+	if lmstudio.DefaultModel != "text-embedding-embeddinggemma-300m" {
+		t.Fatalf("expected DefaultModel to be %q, got %q", "text-embedding-embeddinggemma-300m", lmstudio.DefaultModel)
 	}
 
 	var gotModel string
@@ -46,8 +47,8 @@ func TestClient_DefaultModel(t *testing.T) {
 	if _, err := client.Embed(context.Background(), []string{"hello"}); err != nil {
 		t.Fatalf("Embed error: %v", err)
 	}
-	if gotModel != "text-embedding-embeddinggemma-2" {
-		t.Fatalf("expected request model %q, got %q", "text-embedding-embeddinggemma-2", gotModel)
+	if gotModel != "text-embedding-embeddinggemma-300m" {
+		t.Fatalf("expected request model %q, got %q", "text-embedding-embeddinggemma-300m", gotModel)
 	}
 }
 
@@ -196,7 +197,7 @@ func TestClient_CheckModelAvailability_Success(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
 				{"id": "other-model"},
-				{"id": "text-embedding-embeddinggemma-2"},
+				{"id": "text-embedding-embeddinggemma-300m"},
 			},
 		})
 	}))
@@ -230,8 +231,29 @@ func TestClient_CheckModelAvailability_Errors(t *testing.T) {
 		defer srv.Close()
 
 		client := lmstudio.NewClient(srv.URL, "", srv.Client())
-		if err := client.CheckModelAvailability(context.Background()); !errors.Is(err, domain.ErrEmbeddingUnavailable) {
+		err := client.CheckModelAvailability(context.Background())
+		if !errors.Is(err, domain.ErrEmbeddingUnavailable) {
 			t.Fatalf("expected ErrEmbeddingUnavailable, got %v", err)
+		}
+		if strings.HasSuffix(err.Error(), ": ") {
+			t.Fatalf("unexpected trailing separator on empty body: %q", err.Error())
+		}
+	})
+
+	t.Run("non-200 status with error body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"model registry unavailable"}}`))
+		}))
+		defer srv.Close()
+
+		client := lmstudio.NewClient(srv.URL, "", srv.Client())
+		err := client.CheckModelAvailability(context.Background())
+		if !errors.Is(err, domain.ErrEmbeddingUnavailable) {
+			t.Fatalf("expected ErrEmbeddingUnavailable, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "model registry unavailable") {
+			t.Fatalf("expected error detail in %q", err.Error())
 		}
 	})
 
@@ -333,5 +355,77 @@ func TestClient_Embed_InvalidDimension(t *testing.T) {
 	client := lmstudio.NewClient(srv.URL, "", srv.Client())
 	if _, err := client.Embed(context.Background(), []string{"hello"}); !errors.Is(err, domain.ErrInvalidEmbeddingDimension) {
 		t.Fatalf("expected ErrInvalidEmbeddingDimension, got %v", err)
+	}
+}
+
+func TestClient_Embed_ErrorBodies(t *testing.T) {
+	cases := []struct {
+		name           string
+		status         int
+		body           string
+		wantContains   string
+		wantExact      string
+		maxDetailBytes int
+	}{
+		{
+			name:         "lm studio string error",
+			status:       http.StatusBadRequest,
+			body:         `{"error":"Failed to load model \"text-embedding-embeddinggemma-300m\". Error: Error loading model."}`,
+			wantContains: `Failed to load model "text-embedding-embeddinggemma-300m". Error: Error loading model.`,
+		},
+		{
+			name:         "openai object error",
+			status:       http.StatusBadRequest,
+			body:         `{"error":{"message":"invalid input","type":"invalid_request_error"}}`,
+			wantContains: "invalid input",
+		},
+		{
+			name:         "plain text body",
+			status:       http.StatusBadGateway,
+			body:         "upstream\n  gateway   error\n",
+			wantContains: "upstream gateway error",
+		},
+		{
+			name:      "empty body",
+			status:    http.StatusBadRequest,
+			body:      "   \n\t ",
+			wantExact: "embedding service unavailable: status 400",
+		},
+		{
+			name:           "oversized body truncated",
+			status:         http.StatusInternalServerError,
+			body:           strings.Repeat("x", 1024),
+			wantContains:   strings.Repeat("x", 512),
+			maxDetailBytes: 512,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			client := lmstudio.NewClient(srv.URL, "", srv.Client())
+			_, err := client.Embed(context.Background(), []string{"hello"})
+			if !errors.Is(err, domain.ErrEmbeddingUnavailable) {
+				t.Fatalf("expected ErrEmbeddingUnavailable, got %v", err)
+			}
+			if tc.wantExact != "" && err.Error() != tc.wantExact {
+				t.Fatalf("expected exact error %q, got %q", tc.wantExact, err.Error())
+			}
+			if tc.wantContains != "" && !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("expected error %q to contain %q", err.Error(), tc.wantContains)
+			}
+			if tc.maxDetailBytes > 0 {
+				prefix := "embedding service unavailable: status 500: "
+				detail := strings.TrimPrefix(err.Error(), prefix)
+				if len(detail) > tc.maxDetailBytes {
+					t.Fatalf("expected detail length <= %d, got %d", tc.maxDetailBytes, len(detail))
+				}
+			}
+		})
 	}
 }
