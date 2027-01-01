@@ -20,7 +20,7 @@ import (
 const (
 	// DefaultBaseURL is the local LM Studio OpenAI-compatible API base URL.
 	DefaultBaseURL = "http://localhost:1234/v1"
-	// DefaultModel is the local embedding model used for 384-dimensional vectors.
+	// DefaultModel is the local embedding model used for 768-dimensional vectors.
 	DefaultModel = "text-embedding-embeddinggemma-300m"
 	// modelCheckTimeout bounds startup availability probes against LM Studio.
 	modelCheckTimeout = 2 * time.Second
@@ -28,7 +28,7 @@ const (
 	maxErrorBodyBytes = 512
 )
 
-// Client calls LM Studio /v1/embeddings to generate 384-dimensional float32 vectors.
+// Client calls LM Studio /v1/embeddings to generate 768-dimensional float32 vectors.
 type Client struct {
 	mu         sync.RWMutex
 	baseURL    string
@@ -106,7 +106,7 @@ type embeddingResponse struct {
 	} `json:"data"`
 }
 
-// Embed requests 384-dimensional embeddings for each input text.
+// Embed requests 768-dimensional embeddings for each input text.
 func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, nil
