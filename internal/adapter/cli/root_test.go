@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -402,6 +403,140 @@ func TestMonitorCmd_StartupModelCheck(t *testing.T) {
 		}
 		if !strings.Contains(errOut.String(), "Warning:") {
 			t.Fatalf("expected warning on stderr, got: %s", errOut.String())
+		}
+	})
+}
+
+func TestRootCmd_ConfigFlagAndPrecedence(t *testing.T) {
+	t.Run("missing explicit --config fails fast", func(t *testing.T) {
+		cmd := cli.NewRootCmd(cli.Dependencies{
+			VersionUC: usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"--config", filepath.Join(t.TempDir(), "missing.toml"), "version"})
+
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for missing explicit --config, got nil")
+		}
+	})
+
+	t.Run("empty explicit --config fails fast", func(t *testing.T) {
+		cmd := cli.NewRootCmd(cli.Dependencies{
+			VersionUC: usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"--config", "", "version"})
+
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for empty explicit --config, got nil")
+		}
+	})
+
+	t.Run("malformed --config fails fast", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "bad.toml")
+		if err := os.WriteFile(p, []byte("[ai\nopenai_api_url = 123\n"), 0o600); err != nil {
+			t.Fatalf("write bad config: %v", err)
+		}
+		cmd := cli.NewRootCmd(cli.Dependencies{
+			VersionUC: usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"--config", p, "version"})
+
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for malformed --config, got nil")
+		}
+	})
+
+	t.Run("config.toml values applied and overridden by explicit CLI flags", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		content := `
+[ai]
+openai_api_url = "http://toml-host:4321/v1"
+embedding_model = "toml-model"
+`
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		// Case 1: config.toml overrides built-in defaults
+		embedClient := lmstudio.NewClient("", "", nil)
+		cmd := cli.NewRootCmd(cli.Dependencies{
+			VersionUC:   usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+			EmbedClient: embedClient,
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"--config", p, "version"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute error: %v", err)
+		}
+		if embedClient.BaseURL() != "http://toml-host:4321/v1" {
+			t.Fatalf("BaseURL = %q, want %q", embedClient.BaseURL(), "http://toml-host:4321/v1")
+		}
+		if embedClient.Model() != "toml-model" {
+			t.Fatalf("Model = %q, want %q", embedClient.Model(), "toml-model")
+		}
+
+		// Case 2: explicit CLI flag overrides config.toml
+		embedClient2 := lmstudio.NewClient("", "", nil)
+		cmd2 := cli.NewRootCmd(cli.Dependencies{
+			VersionUC:   usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+			EmbedClient: embedClient2,
+		})
+		cmd2.SetOut(&out)
+		cmd2.SetErr(&errOut)
+		cmd2.SetArgs([]string{"--config", p, "--openai-api-url", "http://cli-host:9999/v1", "version"})
+		if err := cmd2.Execute(); err != nil {
+			t.Fatalf("Execute error: %v", err)
+		}
+		if embedClient2.BaseURL() != "http://cli-host:9999/v1" {
+			t.Fatalf("BaseURL = %q, want %q", embedClient2.BaseURL(), "http://cli-host:9999/v1")
+		}
+		if embedClient2.Model() != "toml-model" {
+			t.Fatalf("Model = %q, want %q (from config.toml)", embedClient2.Model(), "toml-model")
+		}
+	})
+
+	t.Run("default config path discovered from HOME", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		t.Setenv("HOME", tmpHome)
+		cfgDir := filepath.Join(tmpHome, ".config", "hscli")
+		if err := os.MkdirAll(cfgDir, 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		content := `
+[ai]
+openai_api_url = "http://default-home:1234/v1"
+`
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		embedClient := lmstudio.NewClient("", "", nil)
+		cmd := cli.NewRootCmd(cli.Dependencies{
+			VersionUC:   usecase.NewVersionUseCase("1.0.0", "abc", "Copyright", os.Executable),
+			EmbedClient: embedClient,
+		})
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"version"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute error: %v", err)
+		}
+		if embedClient.BaseURL() != "http://default-home:1234/v1" {
+			t.Fatalf("BaseURL = %q, want %q", embedClient.BaseURL(), "http://default-home:1234/v1")
+		}
+		if embedClient.Model() != lmstudio.DefaultModel {
+			t.Fatalf("Model = %q, want built-in default %q", embedClient.Model(), lmstudio.DefaultModel)
 		}
 	})
 }

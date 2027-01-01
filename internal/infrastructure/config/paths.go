@@ -50,6 +50,30 @@ func DefaultDBPath() string {
 	return DefaultGraphDBPath()
 }
 
+// DefaultConfigPath returns the default TOML configuration file path for the current OS.
+func DefaultConfigPath() string {
+	return ConfigPathForOS(runtime.GOOS, os.Getenv)
+}
+
+// ConfigPathForOS computes the hscli TOML configuration file path for a specific OS and environment lookup.
+//
+//nolint:revive // Explicit API name matching DefaultConfigPath.
+func ConfigPathForOS(goos string, getenv func(string) string) string {
+	if goos == "windows" {
+		if userProfile := getenv("USERPROFILE"); userProfile != "" {
+			return filepath.Join(userProfile, ".config", "hscli", "config.toml")
+		}
+	}
+	home := getenv("HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home == "" {
+		return filepath.Join(".config", "hscli", "config.toml")
+	}
+	return filepath.Join(home, ".config", "hscli", "config.toml")
+}
+
 // IsPatchCompatible reports whether a detected Hearthstone patch matches CompatibleHearthstonePatch.
 // An empty detected patch is treated as compatible (unknown) to avoid false-positive warnings.
 func IsPatchCompatible(detected string) bool {

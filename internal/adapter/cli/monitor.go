@@ -13,10 +13,11 @@ import (
 
 	"github.com/gpfister/hs-coach-cli/internal/adapter/cli/tui"
 	"github.com/gpfister/hs-coach-cli/internal/domain"
+	"github.com/gpfister/hs-coach-cli/internal/infrastructure/config"
 	"github.com/gpfister/hs-coach-cli/internal/usecase"
 )
 
-func newMonitorCmd(deps Dependencies) *cobra.Command {
+func newMonitorCmd(deps Dependencies, getCfg func() config.FileConfig) *cobra.Command {
 	var (
 		localDB            bool
 		verbose            bool
@@ -37,9 +38,14 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 			runEmbeddingModelCheck(cmd.Context(), cmd.ErrOrStderr(), deps)
 
 			logDir := deps.DefaultLogDir
+			if getCfg != nil {
+				if cfg := getCfg(); cfg.Hearthstone.LogPath != "" {
+					logDir = cfg.Hearthstone.LogPath
+				}
+			}
 			if cmd.Flags().Changed("hearthstone-log-path") || hearthstoneLogPath != "" {
 				logDir = hearthstoneLogPath
-			} else if legacyLogDir != "" {
+			} else if cmd.Flags().Changed("log-dir") || legacyLogDir != "" {
 				logDir = legacyLogDir
 			}
 			if packCode == "" {

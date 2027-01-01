@@ -5,6 +5,8 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -89,6 +91,62 @@ func TestMonitorCmd_FlagPrecedenceAndBackwardCompat(t *testing.T) {
 			cmd := cli.NewRootCmd(deps)
 			var out bytes.Buffer
 			var errOut bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+			cmd.SetIn(strings.NewReader(""))
+			cmd.SetArgs(tc.args)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute(%v) error: %v", tc.args, err)
+			}
+			if w.capturedDir != tc.wantDir {
+				t.Fatalf("expected Watch logDir=%q, got %q", tc.wantDir, w.capturedDir)
+			}
+		})
+	}
+}
+
+func TestMonitorCmd_ConfigTomlLogPathPrecedence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+[hearthstone]
+log_path = "/toml/hs/logs"
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantDir string
+	}{
+		{
+			name:    "toml log_path overrides default",
+			args:    []string{"--config", cfgPath, "monitor"},
+			wantDir: "/toml/hs/logs",
+		},
+		{
+			name:    "explicit hearthstone-log-path overrides toml log_path",
+			args:    []string{"--config", cfgPath, "monitor", "--hearthstone-log-path", "/cli/hs/logs"},
+			wantDir: "/cli/hs/logs",
+		},
+		{
+			name:    "explicit legacy log-dir overrides toml log_path",
+			args:    []string{"--config", cfgPath, "monitor", "--log-dir", "/legacy/hs/logs"},
+			wantDir: "/legacy/hs/logs",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &recordingWatcher{}
+			deps := cli.Dependencies{
+				MonitorUC:     usecase.NewMonitorUseCase(w, stubReplayRepo{}),
+				DefaultLogDir: "/default/hs/logs",
+			}
+			cmd := cli.NewRootCmd(deps)
+			var out, errOut bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&errOut)
 			cmd.SetIn(strings.NewReader(""))

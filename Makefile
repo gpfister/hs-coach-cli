@@ -22,7 +22,9 @@ LDFLAGS := -s -w \
 	-X github.com/gpfister/hs-coach-cli/internal/infrastructure/buildinfo.Commit=$(COMMIT)
 
 .DEFAULT_GOAL := info
-.PHONY: info build test lint clean generate-keys sign
+.PHONY: all info build test lint clean generate-keys sign
+
+all: lint test build sign ## Run lint, test, build, and sign sequentially
 
 info: ## Show available Makefile targets and descriptions
 	@echo "hs-coach-cli Makefile targets:"

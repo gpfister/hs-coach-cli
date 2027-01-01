@@ -59,3 +59,38 @@ func TestIsPatchCompatible(t *testing.T) {
 		t.Error("expected mismatched patch 99.0 to be incompatible")
 	}
 }
+
+func TestConfigPathForOS(t *testing.T) {
+	darwinPath := config.ConfigPathForOS("darwin", func(key string) string {
+		if key == "HOME" {
+			return "/Users/testuser"
+		}
+		return ""
+	})
+	wantDarwin := filepath.Join("/Users/testuser", ".config", "hscli", "config.toml")
+	if darwinPath != wantDarwin {
+		t.Fatalf("darwin ConfigPathForOS = %q, want %q", darwinPath, wantDarwin)
+	}
+
+	linuxPath := config.ConfigPathForOS("linux", func(key string) string {
+		if key == "HOME" {
+			return "/home/testuser"
+		}
+		return ""
+	})
+	wantLinux := filepath.Join("/home/testuser", ".config", "hscli", "config.toml")
+	if linuxPath != wantLinux {
+		t.Fatalf("linux ConfigPathForOS = %q, want %q", linuxPath, wantLinux)
+	}
+
+	winPath := config.ConfigPathForOS("windows", func(key string) string {
+		if key == "USERPROFILE" {
+			return `C:\Users\testuser`
+		}
+		return ""
+	})
+	wantWin := filepath.Join(`C:\Users\testuser`, ".config", "hscli", "config.toml")
+	if winPath != wantWin {
+		t.Fatalf("windows ConfigPathForOS = %q, want %q", winPath, wantWin)
+	}
+}

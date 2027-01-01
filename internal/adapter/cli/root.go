@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gpfister/hs-coach-cli/internal/adapter/lmstudio"
+	"github.com/gpfister/hs-coach-cli/internal/infrastructure/config"
 	"github.com/gpfister/hs-coach-cli/internal/usecase"
 )
 
@@ -30,8 +31,10 @@ type Dependencies struct {
 
 // NewRootCmd builds the hscli Cobra root command and all subcommands.
 func NewRootCmd(deps Dependencies) *cobra.Command {
+	var configPath string
 	var openAIAPIURL string
 	var embeddingModel string
+	var loadedCfg config.FileConfig
 
 	rootCmd := &cobra.Command{
 		Use:   "hscli",
@@ -39,14 +42,53 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 		Long: "hscli monitors Hearthstone logs and deck state in real time across all formats, " +
 			"persisting match telemetry to SQLite (games.db) and graph/vector embeddings to LadyBugDB (graph.db).",
 		SilenceUsage: true,
-		PersistentPreRun: func(_ *cobra.Command, _ []string) {
-			if deps.EmbedClient != nil {
-				deps.EmbedClient.SetBaseURL(openAIAPIURL)
-				deps.EmbedClient.SetModel(embeddingModel)
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Name() == "config" {
+				return nil
 			}
+
+			explicit := cmd.Flags().Changed("config")
+			targetPath := configPath
+			if !explicit {
+				targetPath = config.DefaultConfigPath()
+			}
+
+			cfg, err := config.LoadFileConfig(targetPath, explicit)
+			if err != nil {
+				return err
+			}
+			loadedCfg = cfg
+
+			resolvedURL := lmstudio.DefaultBaseURL
+			if cfg.AI.OpenAIAPIURL != "" {
+				resolvedURL = cfg.AI.OpenAIAPIURL
+			}
+			if cmd.Flags().Changed("openai-api-url") {
+				resolvedURL = openAIAPIURL
+			}
+
+			resolvedModel := lmstudio.DefaultModel
+			if cfg.AI.EmbeddingModel != "" {
+				resolvedModel = cfg.AI.EmbeddingModel
+			}
+			if cmd.Flags().Changed("embedding-model") {
+				resolvedModel = embeddingModel
+			}
+
+			if deps.EmbedClient != nil {
+				deps.EmbedClient.SetBaseURL(resolvedURL)
+				deps.EmbedClient.SetModel(resolvedModel)
+			}
+			return nil
 		},
 	}
 
+	rootCmd.PersistentFlags().StringVar(
+		&configPath,
+		"config",
+		"",
+		"Path to TOML configuration file (default: ~/.config/hscli/config.toml)",
+	)
 	rootCmd.PersistentFlags().StringVar(
 		&openAIAPIURL,
 		"openai-api-url",
@@ -62,7 +104,8 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 
 	rootCmd.AddCommand(
 		newVersionCmd(deps),
-		newMonitorCmd(deps),
+		newConfigCmd(deps),
+		newMonitorCmd(deps, func() config.FileConfig { return loadedCfg }),
 		newUpdateCmd(deps),
 		newSelfUpdateCmd(deps),
 	)
