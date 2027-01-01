@@ -1,0 +1,65 @@
+// Copyright (c) Greg PFISTER. FSL-1.1-MIT.
+
+// Package cli implements Cobra commands and Bubble Tea integration for hscli.
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/gpfister/hs-coach-cli/internal/usecase"
+)
+
+// Dependencies bundles use cases and runtime defaults required by the CLI.
+type Dependencies struct {
+	VersionUC     *usecase.VersionUseCase
+	MonitorUC     *usecase.MonitorUseCase
+	UpdateCardsUC *usecase.UpdateCardsUseCase
+	SelfUpdateUC  *usecase.SelfUpdateUseCase
+	CurrentVer    string
+	DefaultLogDir string
+}
+
+// NewRootCmd builds the hscli Cobra root command and all subcommands.
+func NewRootCmd(deps Dependencies) *cobra.Command {
+	rootCmd := &cobra.Command{
+		Use:   "hscli",
+		Short: "Hearthstone coaching and log monitoring CLI (Standard & latest pack)",
+		Long: "hscli monitors Hearthstone logs and deck state in real time, focusing strictly on " +
+			"current Standard format and the latest Hearthstone pack, persisting replays in embedded LadyBugDB.",
+		SilenceUsage: true,
+	}
+
+	rootCmd.AddCommand(
+		newVersionCmd(deps),
+		newMonitorCmd(deps),
+		newUpdateCmd(deps),
+		newSelfUpdateCmd(deps),
+	)
+
+	return rootCmd
+}
+
+// runStartupChecks performs non-blocking card DB freshness and release update checks.
+func runStartupChecks(ctx context.Context, errOut io.Writer, deps Dependencies) {
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	if deps.UpdateCardsUC != nil {
+		fresh, _, err := deps.UpdateCardsUC.CheckFreshness(checkCtx, usecase.DefaultCardMaxAge)
+		if err == nil && !fresh {
+			_, _ = fmt.Fprintln(errOut, "Hint: Local card database is missing or stale. Run 'hscli update cards' to sync.")
+		}
+	}
+
+	if deps.SelfUpdateUC != nil && deps.CurrentVer != "" && deps.CurrentVer != "dev" {
+		rel, hasUpdate, err := deps.SelfUpdateUC.CheckForUpdate(checkCtx, deps.CurrentVer)
+		if err == nil && hasUpdate {
+			_, _ = fmt.Fprintf(errOut, "Hint: A newer version (%s) is available. Run 'hscli self-update' to upgrade.\n", rel.TagName)
+		}
+	}
+}
