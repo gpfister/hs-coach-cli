@@ -3,6 +3,7 @@ module github.com/gpfister/hs-coach-cli
 go 1.27.5
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/LadybugDB/go-ladybug v0.17.0
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
