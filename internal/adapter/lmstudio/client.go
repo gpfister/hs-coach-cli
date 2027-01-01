@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -20,9 +21,11 @@ const (
 	// DefaultBaseURL is the local LM Studio OpenAI-compatible API base URL.
 	DefaultBaseURL = "http://localhost:1234/v1"
 	// DefaultModel is the local embedding model used for 384-dimensional vectors.
-	DefaultModel = "text-embedding-embeddinggemma-2"
+	DefaultModel = "text-embedding-embeddinggemma-300m"
 	// modelCheckTimeout bounds startup availability probes against LM Studio.
 	modelCheckTimeout = 2 * time.Second
+	// maxErrorBodyBytes caps HTTP error body reads from LM Studio to avoid unbounded allocation.
+	maxErrorBodyBytes = 512
 )
 
 // Client calls LM Studio /v1/embeddings to generate 384-dimensional float32 vectors.
@@ -132,6 +135,9 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
+		if detail := extractErrorDetail(resp.Body); detail != "" {
+			return nil, fmt.Errorf("%w: status %d: %s", domain.ErrEmbeddingUnavailable, resp.StatusCode, detail)
+		}
 		return nil, fmt.Errorf("%w: status %d", domain.ErrEmbeddingUnavailable, resp.StatusCode)
 	}
 
@@ -183,6 +189,9 @@ func (c *Client) CheckModelAvailability(ctx context.Context) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
+		if detail := extractErrorDetail(resp.Body); detail != "" {
+			return fmt.Errorf("%w: %s returned status %d: %s", domain.ErrEmbeddingUnavailable, endpoint, resp.StatusCode, detail)
+		}
 		return fmt.Errorf("%w: %s returned status %d", domain.ErrEmbeddingUnavailable, endpoint, resp.StatusCode)
 	}
 
@@ -199,4 +208,47 @@ func (c *Client) CheckModelAvailability(ctx context.Context) error {
 	}
 
 	return fmt.Errorf("%w: model %q not found at %s", domain.ErrEmbeddingUnavailable, model, endpoint)
+}
+
+type errorEnvelope struct {
+	Error json.RawMessage `json:"error"`
+}
+
+type openAIErrorObject struct {
+	Message string `json:"message"`
+}
+
+// extractErrorDetail reads up to maxErrorBodyBytes from r and extracts a concise error message
+// from LM Studio ({"error": "..."}) or OpenAI ({"error": {"message": "..."}}) JSON payloads,
+// falling back to normalized plain text for non-JSON responses.
+func extractErrorDetail(r io.Reader) string {
+	if r == nil {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes))
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return ""
+	}
+
+	var env errorEnvelope
+	if json.Unmarshal([]byte(trimmed), &env) == nil && len(env.Error) > 0 {
+		var msg string
+		if json.Unmarshal(env.Error, &msg) == nil {
+			if clean := strings.TrimSpace(msg); clean != "" {
+				return clean
+			}
+		}
+		var obj openAIErrorObject
+		if json.Unmarshal(env.Error, &obj) == nil {
+			if clean := strings.TrimSpace(obj.Message); clean != "" {
+				return clean
+			}
+		}
+	}
+
+	return strings.Join(strings.Fields(trimmed), " ")
 }
