@@ -1,0 +1,94 @@
+// Copyright (c) Greg PFISTER. FSL-1.1-MIT.
+
+package cli
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
+
+	"github.com/gpfister/hs-coach-cli/internal/adapter/cli/tui"
+	"github.com/gpfister/hs-coach-cli/internal/domain"
+	"github.com/gpfister/hs-coach-cli/internal/usecase"
+)
+
+func newMonitorCmd(deps Dependencies) *cobra.Command {
+	var (
+		localDB  bool
+		verbose  bool
+		logDir   string
+		packCode string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "monitor",
+		Short: "Monitor Hearthstone logs in real time (Standard format & latest pack)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if deps.MonitorUC == nil {
+				return fmt.Errorf("monitor use case is not configured")
+			}
+
+			runStartupChecks(cmd.Context(), cmd.ErrOrStderr(), deps)
+
+			if logDir == "" {
+				logDir = deps.DefaultLogDir
+			}
+			if packCode == "" {
+				packCode = domain.DefaultLatestPackCode
+			}
+
+			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+
+			eventsCh := make(chan domain.GameEvent, 32)
+			model := tui.NewMonitorModel(localDB, verbose, packCode, cancel)
+
+			// Non-fullscreen Bubble Tea program: tea.WithAltScreen() is intentionally omitted.
+			program := tea.NewProgram(
+				model,
+				tea.WithInput(cmd.InOrStdin()),
+				tea.WithOutput(cmd.OutOrStdout()),
+			)
+
+			go func() {
+				err := deps.MonitorUC.Run(ctx, usecase.MonitorConfig{
+					LogDir:         logDir,
+					LocalDB:        localDB,
+					Verbose:        verbose,
+					LatestPackCode: packCode,
+				}, eventsCh)
+				program.Send(tui.DoneMsg{Err: err})
+			}()
+
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case ev, ok := <-eventsCh:
+						if !ok {
+							return
+						}
+						program.Send(tui.EventMsg(ev))
+					}
+				}
+			}()
+
+			if _, err := program.Run(); err != nil && ctx.Err() == nil {
+				return fmt.Errorf("run terminal UI: %w", err)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&localDB, "local-db", false, "Persist Standard game replays to embedded LadyBugDB")
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "Enable verbose event output")
+	cmd.Flags().StringVar(&logDir, "log-dir", "", "Override Hearthstone Logs directory")
+	cmd.Flags().StringVar(&packCode, "pack", domain.DefaultLatestPackCode, "Target Hearthstone pack code")
+
+	return cmd
+}
