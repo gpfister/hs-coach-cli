@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 )
 
 func TestClient_DefaultModel(t *testing.T) {
-	if lmstudio.DefaultModel != "embeddinggemma-2" {
-		t.Fatalf("expected DefaultModel to be %q, got %q", "embeddinggemma-2", lmstudio.DefaultModel)
+	if lmstudio.DefaultModel != "text-embedding-embeddinggemma-2" {
+		t.Fatalf("expected DefaultModel to be %q, got %q", "text-embedding-embeddinggemma-2", lmstudio.DefaultModel)
 	}
 
 	var gotModel string
@@ -39,11 +40,14 @@ func TestClient_DefaultModel(t *testing.T) {
 	defer srv.Close()
 
 	client := lmstudio.NewClient(srv.URL, "", srv.Client())
+	if client.Model() != lmstudio.DefaultModel {
+		t.Fatalf("expected client.Model() to be %q, got %q", lmstudio.DefaultModel, client.Model())
+	}
 	if _, err := client.Embed(context.Background(), []string{"hello"}); err != nil {
 		t.Fatalf("Embed error: %v", err)
 	}
-	if gotModel != "embeddinggemma-2" {
-		t.Fatalf("expected request model %q, got %q", "embeddinggemma-2", gotModel)
+	if gotModel != "text-embedding-embeddinggemma-2" {
+		t.Fatalf("expected request model %q, got %q", "text-embedding-embeddinggemma-2", gotModel)
 	}
 }
 
@@ -95,6 +99,95 @@ func TestClient_SetBaseURL(t *testing.T) {
 	}
 }
 
+func TestClient_SetModel(t *testing.T) {
+	client := lmstudio.NewClient("", "", nil)
+	if client.Model() != lmstudio.DefaultModel {
+		t.Fatalf("expected default model %q, got %q", lmstudio.DefaultModel, client.Model())
+	}
+
+	var mu sync.Mutex
+	var lastEmbedModel string
+	var modelsHit bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			mu.Lock()
+			modelsHit = true
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "custom-embed"},
+					{"id": lmstudio.DefaultModel},
+				},
+			})
+		case "/embeddings":
+			var req struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			mu.Lock()
+			lastEmbedModel = req.Model
+			mu.Unlock()
+			vec := make([]float32, domain.EmbeddingDimensions)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"index": 0, "embedding": vec}},
+			})
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	client.SetBaseURL(srv.URL)
+	client.SetModel("  custom-embed  ")
+	if client.Model() != "custom-embed" {
+		t.Fatalf("expected normalized model %q, got %q", "custom-embed", client.Model())
+	}
+
+	if err := client.CheckModelAvailability(context.Background()); err != nil {
+		t.Fatalf("CheckModelAvailability error: %v", err)
+	}
+	if _, err := client.Embed(context.Background(), []string{"card"}); err != nil {
+		t.Fatalf("Embed error: %v", err)
+	}
+
+	mu.Lock()
+	gotModelsHit := modelsHit
+	gotEmbedModel := lastEmbedModel
+	mu.Unlock()
+	if !gotModelsHit {
+		t.Fatalf("expected /models to be hit")
+	}
+	if gotEmbedModel != "custom-embed" {
+		t.Fatalf("expected /embeddings model %q, got %q", "custom-embed", gotEmbedModel)
+	}
+
+	client.SetModel("   ")
+	if client.Model() != lmstudio.DefaultModel {
+		t.Fatalf("expected fallback to DefaultModel %q on whitespace input, got %q", lmstudio.DefaultModel, client.Model())
+	}
+
+	// Verify concurrent SetModel / Model / Embed / CheckModelAvailability safety under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				client.SetModel("custom-embed")
+			} else {
+				client.SetModel("  " + lmstudio.DefaultModel + "  ")
+			}
+			_ = client.Model()
+			_ = client.CheckModelAvailability(context.Background())
+			_, _ = client.Embed(context.Background(), []string{"concurrent"})
+		}(i)
+	}
+	wg.Wait()
+}
+
 func TestClient_CheckModelAvailability_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/models" {
@@ -103,7 +196,7 @@ func TestClient_CheckModelAvailability_Success(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
 				{"id": "other-model"},
-				{"id": "embeddinggemma-2"},
+				{"id": "text-embedding-embeddinggemma-2"},
 			},
 		})
 	}))
