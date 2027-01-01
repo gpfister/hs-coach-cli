@@ -93,6 +93,7 @@ func (uc *MonitorUseCase) Run(ctx context.Context, cfg MonitorConfig, eventsOut 
 
 	eventsCh, errCh := uc.watcher.Watch(ctx, cfg.LogDir)
 	matches := make(map[string]*activeMatch)
+	var anonMatchID string
 	patchWarned := false
 
 	for {
@@ -122,7 +123,7 @@ func (uc *MonitorUseCase) Run(ctx context.Context, cfg MonitorConfig, eventsOut 
 				))
 			}
 
-			uc.recordEvent(ctx, cfg.LocalDB, matches, ev, eventsOut)
+			uc.recordEvent(ctx, cfg.LocalDB, matches, &anonMatchID, ev, eventsOut)
 			emitEvent(ctx, eventsOut, ev)
 		}
 	}
@@ -141,12 +142,21 @@ func (uc *MonitorUseCase) recordEvent(
 	ctx context.Context,
 	localDB bool,
 	matches map[string]*activeMatch,
+	anonMatchID *string,
 	ev domain.GameEvent,
 	eventsOut chan<- domain.GameEvent,
 ) {
 	replayID := ev.ReplayID
 	if replayID == "" {
-		replayID = fmt.Sprintf("match-%d", ev.Timestamp.UnixNano())
+		if ev.Type == domain.EventGameStart || *anonMatchID == "" {
+			*anonMatchID = DeterministicGameID(
+				ev.Timestamp.UTC(),
+				ev.Player,
+				ev.Opponent,
+				fmt.Sprintf("%s|%s|%s", ev.Format, ev.PackCode, ev.ID),
+			)
+		}
+		replayID = *anonMatchID
 	}
 
 	m, exists := matches[replayID]
@@ -232,6 +242,9 @@ func (uc *MonitorUseCase) recordEvent(
 			_ = uc.persistMatch(ctx, m, eventsOut)
 		}
 		delete(matches, replayID)
+		if ev.ReplayID == "" {
+			*anonMatchID = ""
+		}
 	}
 }
 

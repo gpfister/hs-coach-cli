@@ -13,17 +13,23 @@ import (
 	"github.com/gpfister/hs-coach-cli/internal/domain"
 )
 
-// SelfUpdateUseCase checks GitHub Releases, verifies SHA-256 checksums, and updates the CLI binary.
+// SelfUpdateUseCase checks GitHub Releases, verifies SHA-256 checksums and OS signatures, and updates the CLI binary.
 type SelfUpdateUseCase struct {
-	releaseClient domain.ReleaseClient
-	binaryUpdater domain.BinaryUpdater
+	releaseClient     domain.ReleaseClient
+	binaryUpdater     domain.BinaryUpdater
+	signatureVerifier domain.SignatureVerifier
 }
 
 // NewSelfUpdateUseCase constructs a SelfUpdateUseCase.
-func NewSelfUpdateUseCase(releaseClient domain.ReleaseClient, binaryUpdater domain.BinaryUpdater) *SelfUpdateUseCase {
+func NewSelfUpdateUseCase(
+	releaseClient domain.ReleaseClient,
+	binaryUpdater domain.BinaryUpdater,
+	signatureVerifier domain.SignatureVerifier,
+) *SelfUpdateUseCase {
 	return &SelfUpdateUseCase{
-		releaseClient: releaseClient,
-		binaryUpdater: binaryUpdater,
+		releaseClient:     releaseClient,
+		binaryUpdater:     binaryUpdater,
+		signatureVerifier: signatureVerifier,
 	}
 }
 
@@ -45,7 +51,7 @@ func (uc *SelfUpdateUseCase) CheckForUpdate(ctx context.Context, currentVersion 
 	return rel, hasUpdate, nil
 }
 
-// Update downloads the platform binary and checksums.txt, verifies SHA-256, and replaces the executable.
+// Update downloads the platform binary and checksums.txt, verifies SHA-256 and OS signature, and replaces the executable.
 func (uc *SelfUpdateUseCase) Update(
 	ctx context.Context,
 	currentVersion string,
@@ -54,6 +60,9 @@ func (uc *SelfUpdateUseCase) Update(
 ) (domain.ReleaseInfo, bool, error) {
 	if uc.binaryUpdater == nil {
 		return domain.ReleaseInfo{}, false, fmt.Errorf("binary updater is required")
+	}
+	if uc.signatureVerifier == nil {
+		return domain.ReleaseInfo{}, false, fmt.Errorf("signature verifier is required")
 	}
 
 	rel, hasUpdate, err := uc.CheckForUpdate(ctx, currentVersion)
@@ -108,6 +117,10 @@ func (uc *SelfUpdateUseCase) Update(
 
 	if !strings.EqualFold(strings.TrimSpace(expectedSHA), actualSHA) {
 		return rel, false, fmt.Errorf("%w: expected %s, got %s", domain.ErrChecksumMismatch, expectedSHA, actualSHA)
+	}
+
+	if err := uc.signatureVerifier.VerifySignature(ctx, tmpBinPath); err != nil {
+		return rel, false, fmt.Errorf("verify binary signature: %w", err)
 	}
 
 	if err := uc.binaryUpdater.ReplaceBinary(ctx, tmpBinPath); err != nil {

@@ -47,13 +47,14 @@ func run() error {
 	cardClient := hearthstonejson.NewClient("", nil)
 	releaseClient := github.NewReleaseClient("", "", nil)
 	binaryUpdater := github.NewSelfUpdater(runtime.GOOS, os.Executable)
+	sigVerifier := github.NewOSSignatureVerifier(runtime.GOOS)
 	watcher := logwatcher.NewWatcher(500 * time.Millisecond)
 
 	deps := cli.Dependencies{
 		VersionUC:       usecase.NewVersionUseCase(buildinfo.Version, buildinfo.Commit, buildinfo.Copyright, os.Executable),
 		MonitorUC:       usecase.NewMonitorUseCase(watcher, sqlRepo, usecase.WithGameStore(sqlRepo), usecase.WithBackfill(backfillUC)),
 		UpdateCardsUC:   usecase.NewUpdateCardsUseCase(cardClient, sqlRepo, nil, usecase.WithCardBackfill(backfillUC)),
-		SelfUpdateUC:    usecase.NewSelfUpdateUseCase(releaseClient, binaryUpdater),
+		SelfUpdateUC:    usecase.NewSelfUpdateUseCase(releaseClient, binaryUpdater, sigVerifier),
 		BackfillUC:      backfillUC,
 		EmbedClient:     embedClient,
 		CurrentVer:      buildinfo.Version,

@@ -26,4 +26,6 @@ var (
 	ErrInvalidEmbeddingDimension = errors.New("invalid embedding dimension: expected 384")
 	// ErrPatchMismatch indicates the detected Hearthstone patch differs from the targeted patch.
 	ErrPatchMismatch = errors.New("hearthstone patch mismatch")
+	// ErrSignatureInvalid indicates a downloaded release binary failed OS-native signature verification.
+	ErrSignatureInvalid = errors.New("binary signature verification failed")
 )
