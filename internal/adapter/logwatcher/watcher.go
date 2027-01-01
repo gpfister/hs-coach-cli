@@ -10,22 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/gpfister/hs-coach-cli/internal/domain"
-)
-
-var (
-	reFormat = regexp.MustCompile(`FormatType=(\w+)`)
-	rePack   = regexp.MustCompile(`PackCode=([A-Za-z0-9_-]+)`)
-	reTurn   = regexp.MustCompile(`Turn=(\d+)`)
-	reCard   = regexp.MustCompile(`CardID=([A-Za-z0-9_]+)`)
-	reName   = regexp.MustCompile(`CardName="([^"]+)"`)
-	rePlayer = regexp.MustCompile(`Player=([A-Za-z0-9_#-]+)`)
-	reReplay = regexp.MustCompile(`ReplayID=([A-Za-z0-9_-]+)`)
 )
 
 // Watcher polls a Hearthstone log directory and emits parsed GameEvents.
@@ -50,12 +39,10 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 		defer close(eventsCh)
 		defer close(errCh)
 
-		logFile := filepath.Join(logDir, "Power.log")
+		var activeLogFile string
 		var offset int64
 		waitingNotified := false
-		activeFormat := domain.FormatStandard
-		activePack := domain.DefaultLatestPackCode
-		activeReplay := ""
+		state := newParserState()
 
 		ticker := time.NewTicker(w.pollInterval)
 		defer ticker.Stop()
@@ -65,31 +52,48 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 				return
 			}
 
-			info, err := os.Stat(logFile)
+			resolved, err := resolveActiveLogFile(logDir)
 			if err != nil {
-				if os.IsNotExist(err) {
-					if !waitingNotified {
-						waitingNotified = true
-						emitStatus(ctx, eventsCh, fmt.Sprintf("Waiting for Hearthstone logs at %s", logFile))
-					}
-				} else {
-					errCh <- fmt.Errorf("stat %s: %w", logFile, err)
-					return
+				sendError(ctx, errCh, err)
+				return
+			}
+
+			if resolved == "" {
+				activeLogFile = ""
+				offset = 0
+				if !waitingNotified {
+					waitingNotified = true
+					emitStatus(ctx, eventsCh, fmt.Sprintf("Waiting for Hearthstone logs at %s", logDir))
 				}
 			} else {
-				if waitingNotified {
-					waitingNotified = false
-					emitStatus(ctx, eventsCh, fmt.Sprintf("Connected to Hearthstone log %s", logFile))
-				}
-				if info.Size() < offset {
+				if resolved != activeLogFile {
+					activeLogFile = resolved
 					offset = 0
+					waitingNotified = false
+					state.resetForSession()
+					emitStatus(ctx, eventsCh, fmt.Sprintf("Connected to Hearthstone log %s", activeLogFile))
 				}
-				newOffset, err := w.readNewLines(ctx, logFile, offset, &activeFormat, &activePack, &activeReplay, eventsCh)
-				if err != nil {
-					errCh <- err
-					return
+
+				info, statErr := os.Stat(activeLogFile)
+				if statErr != nil {
+					if os.IsNotExist(statErr) {
+						activeLogFile = ""
+						offset = 0
+					} else {
+						sendError(ctx, errCh, fmt.Errorf("stat %s: %w", activeLogFile, statErr))
+						return
+					}
+				} else {
+					if info.Size() < offset {
+						offset = 0
+					}
+					newOffset, readErr := w.readNewLines(ctx, activeLogFile, offset, &state, eventsCh)
+					if readErr != nil {
+						sendError(ctx, errCh, readErr)
+						return
+					}
+					offset = newOffset
 				}
-				offset = newOffset
 			}
 
 			select {
@@ -103,13 +107,61 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 	return eventsCh, errCh
 }
 
+type logCandidate struct {
+	path    string
+	dirName string
+	modTime time.Time
+}
+
+func resolveActiveLogFile(logDir string) (string, error) {
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read log directory %s: %w", logDir, err)
+	}
+
+	var candidates []logCandidate
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "Hearthstone_") {
+			continue
+		}
+		candidatePath := filepath.Join(logDir, entry.Name(), "Power.log")
+		info, statErr := os.Stat(candidatePath)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		candidates = append(candidates, logCandidate{
+			path:    candidatePath,
+			dirName: entry.Name(),
+			modTime: info.ModTime(),
+		})
+	}
+
+	if len(candidates) > 0 {
+		sort.Slice(candidates, func(i, j int) bool {
+			if !candidates[i].modTime.Equal(candidates[j].modTime) {
+				return candidates[i].modTime.After(candidates[j].modTime)
+			}
+			return candidates[i].dirName > candidates[j].dirName
+		})
+		return candidates[0].path, nil
+	}
+
+	directPath := filepath.Join(logDir, "Power.log")
+	if info, statErr := os.Stat(directPath); statErr == nil && !info.IsDir() {
+		return directPath, nil
+	}
+
+	return "", nil
+}
+
 func (w *Watcher) readNewLines(
 	ctx context.Context,
 	logFile string,
 	offset int64,
-	activeFormat *domain.Format,
-	activePack *string,
-	activeReplay *string,
+	state *parserState,
 	eventsCh chan<- domain.GameEvent,
 ) (int64, error) {
 	f, err := os.Open(logFile)
@@ -125,16 +177,13 @@ func (w *Watcher) readNewLines(
 	reader := bufio.NewReader(f)
 	for {
 		line, err := reader.ReadString('\n')
+		if err == io.EOF && !strings.HasSuffix(line, "\n") {
+			// Incomplete line at EOF; wait for the trailing newline on a future poll tick.
+			break
+		}
 		if len(line) > 0 {
 			offset += int64(len(line))
-			if ev, ok := ParseLogLine(line, *activeFormat, *activePack, *activeReplay); ok {
-				*activeFormat = ev.Format
-				if ev.PackCode != "" {
-					*activePack = ev.PackCode
-				}
-				if ev.ReplayID != "" {
-					*activeReplay = ev.ReplayID
-				}
+			if ev, ok := state.parseLine(line); ok {
 				select {
 				case eventsCh <- ev:
 				case <-ctx.Done():
@@ -152,109 +201,6 @@ func (w *Watcher) readNewLines(
 	return offset, nil
 }
 
-// ParseLogLine parses a single Hearthstone Power.log line into a GameEvent.
-func ParseLogLine(
-	line string,
-	defaultFormat domain.Format,
-	defaultPack string,
-	defaultReplay string,
-) (domain.GameEvent, bool) {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return domain.GameEvent{}, false
-	}
-
-	evType, ok := detectEventType(trimmed)
-	if !ok {
-		return domain.GameEvent{}, false
-	}
-
-	format := defaultFormat
-	if m := reFormat.FindStringSubmatch(trimmed); len(m) == 2 {
-		format = parseFormat(m[1])
-	}
-
-	pack := defaultPack
-	if m := rePack.FindStringSubmatch(trimmed); len(m) == 2 {
-		pack = m[1]
-	}
-
-	replayID := defaultReplay
-	if m := reReplay.FindStringSubmatch(trimmed); len(m) == 2 {
-		replayID = m[1]
-	}
-	if replayID == "" {
-		replayID = "standard-live"
-	}
-
-	turn := 0
-	if m := reTurn.FindStringSubmatch(trimmed); len(m) == 2 {
-		turn, _ = strconv.Atoi(m[1])
-	}
-
-	cardID := ""
-	if m := reCard.FindStringSubmatch(trimmed); len(m) == 2 {
-		cardID = m[1]
-	}
-
-	cardName := ""
-	if m := reName.FindStringSubmatch(trimmed); len(m) == 2 {
-		cardName = m[1]
-	}
-
-	player := ""
-	if m := rePlayer.FindStringSubmatch(trimmed); len(m) == 2 {
-		player = m[1]
-	}
-
-	now := time.Now().UTC()
-	return domain.GameEvent{
-		ID:        fmt.Sprintf("ev-%d", now.UnixNano()),
-		ReplayID:  replayID,
-		Type:      evType,
-		Format:    format,
-		PackCode:  pack,
-		Turn:      turn,
-		Player:    player,
-		CardID:    cardID,
-		CardName:  cardName,
-		Message:   trimmed,
-		Timestamp: now,
-	}, true
-}
-
-func detectEventType(line string) (domain.GameEventType, bool) {
-	switch {
-	case strings.Contains(line, "CREATE_GAME"):
-		return domain.EventGameStart, true
-	case strings.Contains(line, "TURN_START"):
-		return domain.EventTurnStart, true
-	case strings.Contains(line, "CARD_DRAWN"):
-		return domain.EventCardDrawn, true
-	case strings.Contains(line, "CARD_PLAYED"):
-		return domain.EventCardPlayed, true
-	case strings.Contains(line, "DECK_UPDATED"):
-		return domain.EventDeckUpdated, true
-	case strings.Contains(line, "GAME_END"):
-		return domain.EventGameEnd, true
-	default:
-		return "", false
-	}
-}
-
-func parseFormat(raw string) domain.Format {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "STANDARD", "FT_STANDARD":
-		return domain.FormatStandard
-	case "WILD", "FT_WILD":
-		return domain.FormatWild
-	case "CASUAL", "FT_CASUAL":
-		return domain.FormatCasual
-	default:
-		return domain.FormatUnknown
-	}
-}
-
 func emitStatus(ctx context.Context, out chan<- domain.GameEvent, msg string) {
 	select {
 	case out <- domain.GameEvent{
@@ -262,6 +208,13 @@ func emitStatus(ctx context.Context, out chan<- domain.GameEvent, msg string) {
 		Message:   msg,
 		Timestamp: time.Now().UTC(),
 	}:
+	case <-ctx.Done():
+	}
+}
+
+func sendError(ctx context.Context, errCh chan<- error, err error) {
+	select {
+	case errCh <- err:
 	case <-ctx.Done():
 	}
 }
