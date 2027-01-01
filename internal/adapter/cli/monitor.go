@@ -33,6 +33,7 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 			}
 
 			runStartupChecks(cmd.Context(), cmd.ErrOrStderr(), deps)
+			runEmbeddingModelCheck(cmd.Context(), cmd.ErrOrStderr(), deps)
 
 			if logDir == "" {
 				logDir = deps.DefaultLogDir

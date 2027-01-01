@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gpfister/hs-coach-cli/internal/domain"
@@ -19,11 +20,14 @@ const (
 	// DefaultBaseURL is the local LM Studio OpenAI-compatible API base URL.
 	DefaultBaseURL = "http://localhost:1234/v1"
 	// DefaultModel is the local embedding model used for 384-dimensional vectors.
-	DefaultModel = "mlx-community/embeddinggemma-2-bf16"
+	DefaultModel = "embeddinggemma-2"
+	// modelCheckTimeout bounds startup availability probes against LM Studio.
+	modelCheckTimeout = 2 * time.Second
 )
 
 // Client calls LM Studio /v1/embeddings to generate 384-dimensional float32 vectors.
 type Client struct {
+	mu         sync.RWMutex
 	baseURL    string
 	model      string
 	httpClient *http.Client
@@ -31,9 +35,6 @@ type Client struct {
 
 // NewClient constructs an LM Studio embedding client with explicit defaults.
 func NewClient(baseURL, model string, httpClient *http.Client) *Client {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = DefaultBaseURL
-	}
 	if strings.TrimSpace(model) == "" {
 		model = DefaultModel
 	}
@@ -41,10 +42,33 @@ func NewClient(baseURL, model string, httpClient *http.Client) *Client {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
+		baseURL:    normalizeBaseURL(baseURL),
 		model:      model,
 		httpClient: httpClient,
 	}
+}
+
+func normalizeBaseURL(baseURL string) string {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return DefaultBaseURL
+	}
+	return strings.TrimRight(trimmed, "/")
+}
+
+// SetBaseURL updates the OpenAI-compatible base URL, falling back to DefaultBaseURL if empty.
+func (c *Client) SetBaseURL(baseURL string) {
+	normalized := normalizeBaseURL(baseURL)
+	c.mu.Lock()
+	c.baseURL = normalized
+	c.mu.Unlock()
+}
+
+// BaseURL returns the configured OpenAI-compatible base URL.
+func (c *Client) BaseURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL
 }
 
 type embeddingRequest struct {
@@ -73,7 +97,7 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		return nil, fmt.Errorf("marshal embedding request: %w", err)
 	}
 
-	endpoint := c.baseURL + "/embeddings"
+	endpoint := c.BaseURL() + "/embeddings"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("%w: build request: %v", domain.ErrEmbeddingUnavailable, err)
@@ -111,4 +135,47 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		out[idx] = item.Embedding
 	}
 	return out, nil
+}
+
+type modelsResponse struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+}
+
+// CheckModelAvailability queries GET <baseURL>/models with a 2-second timeout and
+// verifies that the configured embedding model is listed in data[].id.
+func (c *Client) CheckModelAvailability(ctx context.Context) error {
+	checkCtx, cancel := context.WithTimeout(ctx, modelCheckTimeout)
+	defer cancel()
+
+	endpoint := c.BaseURL() + "/models"
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("%w: build models request: %v", domain.ErrEmbeddingUnavailable, err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: query %s: %v", domain.ErrEmbeddingUnavailable, endpoint, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: %s returned status %d", domain.ErrEmbeddingUnavailable, endpoint, resp.StatusCode)
+	}
+
+	var parsed modelsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return fmt.Errorf("%w: decode %s response: %v", domain.ErrEmbeddingUnavailable, endpoint, err)
+	}
+
+	for _, item := range parsed.Data {
+		if item.ID == c.model {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: model %q not found at %s", domain.ErrEmbeddingUnavailable, c.model, endpoint)
 }

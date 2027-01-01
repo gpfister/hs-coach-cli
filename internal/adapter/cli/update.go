@@ -22,6 +22,8 @@ func newUpdateCmd(deps Dependencies) *cobra.Command {
 				return fmt.Errorf("update cards use case is not configured")
 			}
 
+			runEmbeddingModelCheck(cmd.Context(), cmd.ErrOrStderr(), deps)
+
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintln(out, "Syncing Hearthstone card metadata from api.hearthstonejson.com...")
 			count, warning, err := deps.UpdateCardsUC.SyncWithBackfill(cmd.Context())

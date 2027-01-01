@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gpfister/hs-coach-cli/internal/adapter/lmstudio"
 	"github.com/gpfister/hs-coach-cli/internal/usecase"
 )
 
@@ -21,6 +22,7 @@ type Dependencies struct {
 	UpdateCardsUC   *usecase.UpdateCardsUseCase
 	SelfUpdateUC    *usecase.SelfUpdateUseCase
 	BackfillUC      *usecase.BackfillUseCase
+	EmbedClient     *lmstudio.Client
 	CurrentVer      string
 	DefaultLogDir   string
 	CompatiblePatch string
@@ -28,13 +30,27 @@ type Dependencies struct {
 
 // NewRootCmd builds the hscli Cobra root command and all subcommands.
 func NewRootCmd(deps Dependencies) *cobra.Command {
+	var openAIAPIURL string
+
 	rootCmd := &cobra.Command{
 		Use:   "hscli",
 		Short: "Hearthstone coaching and log monitoring CLI",
 		Long: "hscli monitors Hearthstone logs and deck state in real time across all formats, " +
 			"persisting match telemetry to SQLite (games.db) and graph/vector embeddings to LadyBugDB (graph.db).",
 		SilenceUsage: true,
+		PersistentPreRun: func(_ *cobra.Command, _ []string) {
+			if deps.EmbedClient != nil {
+				deps.EmbedClient.SetBaseURL(openAIAPIURL)
+			}
+		},
 	}
+
+	rootCmd.PersistentFlags().StringVar(
+		&openAIAPIURL,
+		"openai-api-url",
+		lmstudio.DefaultBaseURL,
+		"OpenAI-compatible LM Studio API base URL for embeddings",
+	)
 
 	rootCmd.AddCommand(
 		newVersionCmd(deps),
@@ -44,6 +60,22 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 	)
 
 	return rootCmd
+}
+
+// runEmbeddingModelCheck performs a non-blocking startup check for the configured embedding model.
+func runEmbeddingModelCheck(ctx context.Context, errOut io.Writer, deps Dependencies) {
+	if deps.EmbedClient == nil {
+		return
+	}
+	if err := deps.EmbedClient.CheckModelAvailability(ctx); err != nil {
+		_, _ = fmt.Fprintf(
+			errOut,
+			"Warning: LM Studio embedding model %q is unavailable at %s (%v). Vector embedding backfill may be skipped; load the model or pass --openai-api-url to override.\n",
+			lmstudio.DefaultModel,
+			deps.EmbedClient.BaseURL(),
+			err,
+		)
+	}
 }
 
 // runStartupChecks performs non-blocking card DB freshness and release update checks.

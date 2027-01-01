@@ -55,6 +55,7 @@ func run() error {
 		UpdateCardsUC:   usecase.NewUpdateCardsUseCase(cardClient, sqlRepo, nil, usecase.WithCardBackfill(backfillUC)),
 		SelfUpdateUC:    usecase.NewSelfUpdateUseCase(releaseClient, binaryUpdater),
 		BackfillUC:      backfillUC,
+		EmbedClient:     embedClient,
 		CurrentVer:      buildinfo.Version,
 		DefaultLogDir:   config.DefaultHearthstoneLogDir(),
 		CompatiblePatch: config.CompatibleHearthstonePatch,
