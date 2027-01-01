@@ -27,8 +27,8 @@ func (f Format) IsStandard() bool {
 	return f == FormatStandard
 }
 
-// EmbeddingDimensions defines the fixed vector size for LM Studio embeddinggemma-2-bf16.
-const EmbeddingDimensions = 384
+// EmbeddingDimensions defines the fixed vector size for LM Studio text-embedding-embeddinggemma-300m.
+const EmbeddingDimensions = 768
 
 // OTKType classifies lethal / One-Turn-Kill patterns observed in a match.
 type OTKType string
@@ -236,7 +236,7 @@ type SimilarAction struct {
 	Similarity float32 `json:"similarity"`
 }
 
-// CardEmbedding pairs a Card with its 384-dimensional vector embedding for GraphStore indexing.
+// CardEmbedding pairs a Card with its 768-dimensional vector embedding for GraphStore indexing.
 type CardEmbedding struct {
 	Card      Card      `json:"card"`
 	Embedding []float32 `json:"embedding"`

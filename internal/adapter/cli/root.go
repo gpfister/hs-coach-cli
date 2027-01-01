@@ -23,6 +23,7 @@ type Dependencies struct {
 	UpdateCardsUC   *usecase.UpdateCardsUseCase
 	SelfUpdateUC    *usecase.SelfUpdateUseCase
 	BackfillUC      *usecase.BackfillUseCase
+	PurgeDataUC     *usecase.PurgeDataUseCase
 	EmbedClient     *lmstudio.Client
 	CurrentVer      string
 	DefaultLogDir   string
@@ -108,6 +109,7 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 		newMonitorCmd(deps, func() config.FileConfig { return loadedCfg }),
 		newUpdateCmd(deps),
 		newSelfUpdateCmd(deps),
+		newPurgeDataCmd(deps),
 	)
 
 	return rootCmd

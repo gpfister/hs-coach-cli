@@ -25,7 +25,7 @@ type GameStore interface {
 	MarkCardsGraphIndexed(ctx context.Context, cardIDs []string, indexedAt time.Time) error
 }
 
-// GraphStore indexes match graphs and 384-dimensional vector embeddings in LadyBugDB.
+// GraphStore indexes match graphs and 768-dimensional vector embeddings in LadyBugDB.
 type GraphStore interface {
 	IndexGame(ctx context.Context, input GraphGameInput) error
 	FindSimilarActions(ctx context.Context, embedding []float32, limit int) ([]SimilarAction, error)
@@ -33,7 +33,7 @@ type GraphStore interface {
 	Close() error
 }
 
-// EmbeddingClient generates 384-dimensional vector embeddings via local LM Studio.
+// EmbeddingClient generates 768-dimensional vector embeddings via local LM Studio.
 type EmbeddingClient interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
