@@ -79,7 +79,7 @@ func (m MonitorModel) View() string {
 	var b strings.Builder
 	b.WriteString(HeaderStyle.Render("hscli monitor"))
 	b.WriteString(" ")
-	b.WriteString(FormatStatusBadge("STANDARD", true))
+	b.WriteString(FormatStatusBadge("ALL FORMATS", true))
 	b.WriteString(" ")
 	b.WriteString(FormatStatusBadge("PACK:"+m.packCode, true))
 	b.WriteString(" ")
@@ -87,7 +87,7 @@ func (m MonitorModel) View() string {
 	b.WriteString("\n")
 
 	if len(m.events) == 0 {
-		b.WriteString(MutedStyle.Render("Listening for Standard Hearthstone events... (press q or Ctrl+C to quit)\n"))
+		b.WriteString(MutedStyle.Render("Listening for Hearthstone events... (press q or Ctrl+C to quit)\n"))
 	} else {
 		for _, ev := range m.events {
 			b.WriteString(FormatEventRow(ev, m.verbose))

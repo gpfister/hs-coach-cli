@@ -1,15 +1,19 @@
 // Copyright (c) Greg PFISTER. FSL-1.1-MIT.
 
-// Package config resolves OS-specific directories for Hearthstone logs and local LadyBugDB storage.
+// Package config resolves OS-specific directories for Hearthstone logs and local dual-engine storage.
 package config
 
 import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
-// DefaultDataDir returns the base directory for hscli local data (LadyBugDB and cache).
+// CompatibleHearthstonePatch is the hardcoded Hearthstone release-notes patch targeted by this hscli build.
+const CompatibleHearthstonePatch = "31.4"
+
+// DefaultDataDir returns the base directory for hscli local data (SQLite and LadyBugDB).
 func DefaultDataDir() string {
 	return DataDirForOS(runtime.GOOS, os.Getenv)
 }
@@ -17,8 +21,8 @@ func DefaultDataDir() string {
 // DataDirForOS computes the hscli data directory for a specific OS and environment lookup.
 func DataDirForOS(goos string, getenv func(string) string) string {
 	if goos == "windows" {
-		if localAppData := getenv("LOCALAPPDATA"); localAppData != "" {
-			return filepath.Join(localAppData, "hs-coach-cli")
+		if userProfile := getenv("USERPROFILE"); userProfile != "" {
+			return filepath.Join(userProfile, ".hscli")
 		}
 	}
 	home := getenv("HOME")
@@ -26,14 +30,37 @@ func DataDirForOS(goos string, getenv func(string) string) string {
 		home, _ = os.UserHomeDir()
 	}
 	if home == "" {
-		return ".hs-coach-cli"
+		return ".hscli"
 	}
-	return filepath.Join(home, ".hs-coach-cli")
+	return filepath.Join(home, ".hscli")
+}
+
+// DefaultGamesDBPath returns the default local SQLite database path (<data_dir>/games.db).
+func DefaultGamesDBPath() string {
+	return filepath.Join(DefaultDataDir(), "games.db")
+}
+
+// DefaultGraphDBPath returns the default local embedded LadyBugDB path (<data_dir>/graph.db).
+func DefaultGraphDBPath() string {
+	return filepath.Join(DefaultDataDir(), "graph.db")
 }
 
 // DefaultDBPath returns the default local embedded LadyBugDB path.
 func DefaultDBPath() string {
-	return filepath.Join(DefaultDataDir(), "hscli.lbdb")
+	return DefaultGraphDBPath()
+}
+
+// IsPatchCompatible reports whether a detected Hearthstone patch matches CompatibleHearthstonePatch.
+// An empty detected patch is treated as compatible (unknown) to avoid false-positive warnings.
+func IsPatchCompatible(detected string) bool {
+	trimmed := strings.TrimSpace(detected)
+	if trimmed == "" {
+		return true
+	}
+	if trimmed == CompatibleHearthstonePatch {
+		return true
+	}
+	return strings.HasPrefix(trimmed, CompatibleHearthstonePatch+".")
 }
 
 // DefaultHearthstoneLogDir returns the default Hearthstone Logs directory for the current OS.

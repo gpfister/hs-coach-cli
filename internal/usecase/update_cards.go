@@ -17,7 +17,18 @@ const DefaultCardMaxAge = 24 * time.Hour
 type UpdateCardsUseCase struct {
 	syncClient domain.CardSyncClient
 	cardRepo   domain.CardRepository
+	backfill   *BackfillUseCase
 	now        func() time.Time
+}
+
+// UpdateCardsOption configures optional dual-engine dependencies on UpdateCardsUseCase.
+type UpdateCardsOption func(*UpdateCardsUseCase)
+
+// WithCardBackfill attaches a BackfillUseCase for vector indexing cards into GraphStore.
+func WithCardBackfill(bf *BackfillUseCase) UpdateCardsOption {
+	return func(uc *UpdateCardsUseCase) {
+		uc.backfill = bf
+	}
 }
 
 // NewUpdateCardsUseCase constructs an UpdateCardsUseCase.
@@ -25,15 +36,22 @@ func NewUpdateCardsUseCase(
 	syncClient domain.CardSyncClient,
 	cardRepo domain.CardRepository,
 	now func() time.Time,
+	opts ...UpdateCardsOption,
 ) *UpdateCardsUseCase {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &UpdateCardsUseCase{
+	uc := &UpdateCardsUseCase{
 		syncClient: syncClient,
 		cardRepo:   cardRepo,
 		now:        now,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(uc)
+		}
+	}
+	return uc
 }
 
 // CheckFreshness returns true if the local card database has cards and was updated within maxAge.
@@ -64,16 +82,23 @@ func (uc *UpdateCardsUseCase) CheckFreshness(ctx context.Context, maxAge time.Du
 
 // Sync fetches collectible card metadata from the sync client and stores it in the card repository.
 func (uc *UpdateCardsUseCase) Sync(ctx context.Context) (int, error) {
+	count, _, err := uc.SyncWithBackfill(ctx)
+	return count, err
+}
+
+// SyncWithBackfill persists cards to SQLite first and attempts deferred GraphStore vector indexing.
+// If LM Studio is offline, cards remain durably stored in SQLite and a non-fatal warning is returned.
+func (uc *UpdateCardsUseCase) SyncWithBackfill(ctx context.Context) (int, string, error) {
 	if uc.syncClient == nil {
-		return 0, fmt.Errorf("card sync client is required")
+		return 0, "", fmt.Errorf("card sync client is required")
 	}
 	if uc.cardRepo == nil {
-		return 0, fmt.Errorf("card repository is required")
+		return 0, "", fmt.Errorf("card repository is required")
 	}
 
 	cards, err := uc.syncClient.FetchCards(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("fetch cards: %w", err)
+		return 0, "", fmt.Errorf("fetch cards: %w", err)
 	}
 
 	updatedAt := uc.now()
@@ -84,7 +109,14 @@ func (uc *UpdateCardsUseCase) Sync(ctx context.Context) (int, error) {
 	}
 
 	if err := uc.cardRepo.UpsertCards(ctx, cards, updatedAt); err != nil {
-		return 0, fmt.Errorf("persist cards: %w", err)
+		return 0, "", fmt.Errorf("persist cards: %w", err)
 	}
-	return len(cards), nil
+
+	var warning string
+	if uc.backfill != nil {
+		if err := uc.backfill.IndexCardBatch(ctx, cards); err != nil {
+			warning = fmt.Sprintf("card vector indexing deferred (LM Studio unavailable): %v", err)
+		}
+	}
+	return len(cards), warning, nil
 }

@@ -16,21 +16,23 @@ import (
 
 // Dependencies bundles use cases and runtime defaults required by the CLI.
 type Dependencies struct {
-	VersionUC     *usecase.VersionUseCase
-	MonitorUC     *usecase.MonitorUseCase
-	UpdateCardsUC *usecase.UpdateCardsUseCase
-	SelfUpdateUC  *usecase.SelfUpdateUseCase
-	CurrentVer    string
-	DefaultLogDir string
+	VersionUC       *usecase.VersionUseCase
+	MonitorUC       *usecase.MonitorUseCase
+	UpdateCardsUC   *usecase.UpdateCardsUseCase
+	SelfUpdateUC    *usecase.SelfUpdateUseCase
+	BackfillUC      *usecase.BackfillUseCase
+	CurrentVer      string
+	DefaultLogDir   string
+	CompatiblePatch string
 }
 
 // NewRootCmd builds the hscli Cobra root command and all subcommands.
 func NewRootCmd(deps Dependencies) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "hscli",
-		Short: "Hearthstone coaching and log monitoring CLI (Standard & latest pack)",
-		Long: "hscli monitors Hearthstone logs and deck state in real time, focusing strictly on " +
-			"current Standard format and the latest Hearthstone pack, persisting replays in embedded LadyBugDB.",
+		Short: "Hearthstone coaching and log monitoring CLI",
+		Long: "hscli monitors Hearthstone logs and deck state in real time across all formats, " +
+			"persisting match telemetry to SQLite (games.db) and graph/vector embeddings to LadyBugDB (graph.db).",
 		SilenceUsage: true,
 	}
 

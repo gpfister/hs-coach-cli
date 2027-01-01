@@ -4,10 +4,13 @@ package usecase_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gpfister/hs-coach-cli/internal/adapter/storage/ladybug"
+	"github.com/gpfister/hs-coach-cli/internal/adapter/storage/sqlite"
 	"github.com/gpfister/hs-coach-cli/internal/domain"
 	"github.com/gpfister/hs-coach-cli/internal/usecase"
 )
@@ -69,27 +72,45 @@ func (r *fakeReplayRepo) ListReplays(_ context.Context) ([]domain.GameReplay, er
 	return out, nil
 }
 
-func TestMonitorUseCase_FiltersStandardAndLatestPackAndPersists(t *testing.T) {
+func TestMonitorUseCase_RecordsAllFormatsAndDualEngineOrdering(t *testing.T) {
 	now := time.Now().UTC()
 	watcher := &fakeWatcher{
 		events: []domain.GameEvent{
-			{ID: "1", ReplayID: "wild-1", Type: domain.EventCardPlayed, Format: domain.FormatWild, PackCode: "LATEST", Timestamp: now},
-			{ID: "2", ReplayID: "casual-1", Type: domain.EventCardPlayed, Format: domain.FormatCasual, PackCode: "LATEST", Timestamp: now},
-			{ID: "3", ReplayID: "old-pack", Type: domain.EventCardPlayed, Format: domain.FormatStandard, PackCode: "OLD_EXP", Timestamp: now},
-			{ID: "4", ReplayID: "std-1", Type: domain.EventGameStart, Format: domain.FormatStandard, PackCode: "LATEST", Turn: 1, Timestamp: now},
-			{ID: "5", ReplayID: "std-1", Type: domain.EventCardPlayed, Format: domain.FormatStandard, PackCode: "LATEST", Turn: 1, CardName: "Fireball", Timestamp: now},
-			{ID: "6", ReplayID: "std-1", Type: domain.EventGameEnd, Format: domain.FormatStandard, PackCode: "LATEST", Turn: 1, Timestamp: now},
+			{ID: "1", ReplayID: "wild-1", Type: domain.EventGameStart, Format: domain.FormatWild, Timestamp: now, PatchVersion: "99.0"},
+			{ID: "2", ReplayID: "wild-1", Type: domain.EventCardPlayed, Format: domain.FormatWild, Turn: 1, Player: "Alice", ManaAvailable: 3, ManaSpent: 2, DamageDealt: 22, Timestamp: now},
+			{ID: "3", ReplayID: "wild-1", Type: domain.EventGameEnd, Format: domain.FormatWild, Turn: 1, Result: "WIN", Timestamp: now},
+			{ID: "4", ReplayID: "twist-1", Type: domain.EventGameStart, Format: domain.FormatTwist, Timestamp: now},
+			{ID: "5", ReplayID: "twist-1", Type: domain.EventGameEnd, Format: domain.FormatTwist, Timestamp: now},
+			{ID: "6", ReplayID: "arena-1", Type: domain.EventGameStart, Format: domain.FormatArena, Timestamp: now},
+			{ID: "7", ReplayID: "arena-1", Type: domain.EventGameEnd, Format: domain.FormatArena, Timestamp: now},
 		},
 	}
 
-	repo := newFakeReplayRepo()
-	uc := usecase.NewMonitorUseCase(watcher, repo)
+	sqlRepo, err := sqlite.Open("")
+	if err != nil {
+		t.Fatalf("sqlite.Open error: %v", err)
+	}
+	defer func() { _ = sqlRepo.Close() }()
 
-	out := make(chan domain.GameEvent, 10)
-	err := uc.Run(context.Background(), usecase.MonitorConfig{
-		LocalDB:        true,
-		Verbose:        true,
-		LatestPackCode: "LATEST",
+	graphRepo, err := ladybug.Open("")
+	if err != nil {
+		t.Fatalf("ladybug.Open error: %v", err)
+	}
+	defer func() { _ = graphRepo.Close() }()
+
+	embedClient := &toggleEmbeddingClient{offline: true}
+	bf := usecase.NewBackfillUseCase(sqlRepo, graphRepo, embedClient, func() time.Time { return now })
+
+	uc := usecase.NewMonitorUseCase(watcher, newFakeReplayRepo(),
+		usecase.WithGameStore(sqlRepo),
+		usecase.WithBackfill(bf),
+	)
+
+	out := make(chan domain.GameEvent, 20)
+	err = uc.Run(context.Background(), usecase.MonitorConfig{
+		LocalDB:         true,
+		Verbose:         true,
+		CompatiblePatch: "31.4",
 	}, out)
 	close(out)
 
@@ -97,22 +118,36 @@ func TestMonitorUseCase_FiltersStandardAndLatestPackAndPersists(t *testing.T) {
 		t.Fatalf("Run returned error: %v", err)
 	}
 
-	var received []domain.GameEvent
+	var patchWarningSeen, deferredWarningSeen bool
 	for ev := range out {
-		received = append(received, ev)
+		if ev.Type == domain.EventStatus {
+			if strings.Contains(ev.Message, "Hearthstone patch 99.0") {
+				patchWarningSeen = true
+			}
+			if strings.Contains(ev.Message, "deferred") {
+				deferredWarningSeen = true
+			}
+		}
 	}
-	if len(received) != 3 {
-		t.Fatalf("expected 3 Standard+Latest events, got %d", len(received))
+	if !patchWarningSeen {
+		t.Error("expected non-fatal patch mismatch warning")
+	}
+	if !deferredWarningSeen {
+		t.Error("expected non-fatal deferred graph indexing warning when LM Studio is offline")
 	}
 
-	replays, err := repo.ListReplays(context.Background())
-	if err != nil {
-		t.Fatalf("ListReplays returned error: %v", err)
+	// All 3 games (Wild, Twist, Arena) must be committed to SQLite with graph_indexed_at == nil.
+	for _, gid := range []string{"wild-1", "twist-1", "arena-1"} {
+		rec, err := sqlRepo.GetGame(context.Background(), gid)
+		if err != nil {
+			t.Fatalf("GetGame(%s) error: %v", gid, err)
+		}
+		if rec.GraphIndexedAt != nil {
+			t.Errorf("expected game %s graph_indexed_at to be nil when offline", gid)
+		}
 	}
-	if len(replays) != 1 {
-		t.Fatalf("expected 1 persisted replay, got %d", len(replays))
-	}
-	if replays[0].ID != "std-1" || len(replays[0].Events) != 3 {
-		t.Errorf("unexpected persisted replay: %+v", replays[0])
+	wildRec, _ := sqlRepo.GetGame(context.Background(), "wild-1")
+	if wildRec.OTKType != domain.OTKTypeSingleSrcGt20 {
+		t.Errorf("expected wild-1 OTKType=SINGLE_SRC_GT_20, got %q", wildRec.OTKType)
 	}
 }

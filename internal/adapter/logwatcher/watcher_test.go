@@ -513,3 +513,21 @@ appendRest:
 		}
 	}
 }
+
+func TestParseLogLine_AllFormatsAndTelemetry(t *testing.T) {
+	evTwist, ok := logwatcher.ParseLogLine(
+		`CREATE_GAME FormatType=FT_TWIST ReplayID=tw-1 Opponent=Bob#1234 Patch=31.4`,
+		domain.FormatStandard, "", "",
+	)
+	if !ok || evTwist.Format != domain.FormatTwist || evTwist.Opponent != "Bob#1234" || evTwist.PatchVersion != "31.4" {
+		t.Fatalf("unexpected Twist event: ok=%v ev=%+v", ok, evTwist)
+	}
+
+	evArena, ok := logwatcher.ParseLogLine(
+		`CARD_PLAYED FormatType=FT_ARENA Turn=4 CardID=CS2_029 ZONE=DECK CREATOR_DBID=0 ManaAvailable=4 ManaSpent=4 DamageDealt=6`,
+		domain.FormatStandard, "", "ar-1",
+	)
+	if !ok || evArena.Format != domain.FormatArena || evArena.Zone != "DECK" || evArena.ManaAvailable != 4 || evArena.DamageDealt != 6 {
+		t.Fatalf("unexpected Arena telemetry event: ok=%v ev=%+v", ok, evArena)
+	}
+}
