@@ -3,6 +3,8 @@
 package logwatcher
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -61,14 +63,16 @@ func (s *parserState) resetForSession() {
 	s.activeTurn = 0
 }
 
-func (s *parserState) nextReplayID() string {
+func (s *parserState) nextReplayID(seedLine string) string {
 	s.replaySeq++
-	return fmt.Sprintf("live-%d-%d", time.Now().UTC().UnixNano(), s.replaySeq)
+	raw := fmt.Sprintf("%s|%s|%d|%s", s.activeFormat, s.activePack, s.replaySeq, strings.TrimSpace(seedLine))
+	sum := sha256.Sum256([]byte(raw))
+	return "live-" + hex.EncodeToString(sum[:12])
 }
 
-func (s *parserState) ensureReplayID() {
+func (s *parserState) ensureReplayID(seedLine string) {
 	if s.activeReplay == "" {
-		s.activeReplay = s.nextReplayID()
+		s.activeReplay = s.nextReplayID(seedLine)
 	}
 }
 
@@ -143,7 +147,7 @@ func (s *parserState) parseGameStatePowerLine(trimmed string) (domain.GameEvent,
 		if m := reReplay.FindStringSubmatch(trimmed); len(m) == 2 {
 			s.activeReplay = m[1]
 		} else {
-			s.activeReplay = s.nextReplayID()
+			s.activeReplay = s.nextReplayID(trimmed)
 		}
 		return s.buildEvent(domain.EventGameStart, trimmed, 0, player, cardID, cardName), true
 
@@ -153,19 +157,19 @@ func (s *parserState) parseGameStatePowerLine(trimmed string) (domain.GameEvent,
 				s.activeTurn = turn
 			}
 		}
-		s.ensureReplayID()
+		s.ensureReplayID(trimmed)
 		return s.buildEvent(domain.EventTurnStart, trimmed, s.activeTurn, player, cardID, cardName), true
 
 	case reTagGameComplete.MatchString(trimmed):
-		s.ensureReplayID()
+		s.ensureReplayID(trimmed)
 		return s.buildEvent(domain.EventGameEnd, trimmed, s.activeTurn, player, cardID, cardName), true
 
 	case reBlockPlay.MatchString(trimmed):
-		s.ensureReplayID()
+		s.ensureReplayID(trimmed)
 		return s.buildEvent(domain.EventCardPlayed, trimmed, s.activeTurn, player, cardID, cardName), true
 
 	case reTagZoneHand.MatchString(trimmed):
-		s.ensureReplayID()
+		s.ensureReplayID(trimmed)
 		return s.buildEvent(domain.EventCardDrawn, trimmed, s.activeTurn, player, cardID, cardName), true
 
 	default:
@@ -250,9 +254,6 @@ func parseSyntheticLine(
 	replayID := defaultReplay
 	if m := reReplay.FindStringSubmatch(trimmed); len(m) == 2 {
 		replayID = m[1]
-	}
-	if replayID == "" {
-		replayID = "standard-live"
 	}
 
 	turn := 0

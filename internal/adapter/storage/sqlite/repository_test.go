@@ -160,3 +160,45 @@ func TestSQLiteRepository_CardsAndReplays(t *testing.T) {
 		t.Fatalf("expected 0 unindexed cards, got %d err=%v", len(unindexedCards), err)
 	}
 }
+
+func TestSQLiteRepository_SaveGameIdempotent(t *testing.T) {
+	ctx := context.Background()
+	repo, err := sqlite.Open("")
+	if err != nil {
+		t.Fatalf("sqlite.Open error: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	now := time.Date(2027, 1, 1, 14, 0, 0, 0, time.UTC)
+	rec := domain.GameRecord{
+		GameID:       "idemp-game-1",
+		Format:       domain.FormatStandard,
+		PlayerName:   "Alice",
+		OpponentName: "Bob",
+		Result:       "WIN",
+		StartedAt:    now,
+	}
+	turns := []domain.GameTurn{
+		{GameID: "idemp-game-1", TurnNumber: 1, Player: "Alice", ManaAvailable: 1, ManaSpent: 1, DamageDealt: 2},
+	}
+	raw := &domain.RawReplay{
+		GameID:      "idemp-game-1",
+		Payload:     []byte(`{"id":"idemp-game-1"}`),
+		Compression: domain.CompressionNone,
+		CreatedAt:   now,
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := repo.SaveGame(ctx, rec, nil, nil, turns, raw); err != nil {
+			t.Fatalf("SaveGame #%d error: %v", i+1, err)
+		}
+	}
+
+	var count int
+	if err := repo.DB().QueryRow(`SELECT COUNT(*) FROM games WHERE game_id = ?`, "idemp-game-1").Scan(&count); err != nil {
+		t.Fatalf("query games count error: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 row in games for idemp-game-1, got %d", count)
+	}
+}

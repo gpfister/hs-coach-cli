@@ -18,10 +18,11 @@ import (
 
 func newMonitorCmd(deps Dependencies) *cobra.Command {
 	var (
-		localDB  bool
-		verbose  bool
-		logDir   string
-		packCode string
+		localDB            bool
+		verbose            bool
+		hearthstoneLogPath string
+		legacyLogDir       string
+		packCode           string
 	)
 
 	cmd := &cobra.Command{
@@ -35,8 +36,11 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 			runStartupChecks(cmd.Context(), cmd.ErrOrStderr(), deps)
 			runEmbeddingModelCheck(cmd.Context(), cmd.ErrOrStderr(), deps)
 
-			if logDir == "" {
-				logDir = deps.DefaultLogDir
+			logDir := deps.DefaultLogDir
+			if cmd.Flags().Changed("hearthstone-log-path") || hearthstoneLogPath != "" {
+				logDir = hearthstoneLogPath
+			} else if legacyLogDir != "" {
+				logDir = legacyLogDir
 			}
 			if packCode == "" {
 				packCode = domain.DefaultLatestPackCode
@@ -89,7 +93,10 @@ func newMonitorCmd(deps Dependencies) *cobra.Command {
 
 	cmd.Flags().BoolVar(&localDB, "local-db", false, "Persist game telemetry and replays to dual-engine local storage (games.db + graph.db)")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Enable verbose event output")
-	cmd.Flags().StringVar(&logDir, "log-dir", "", "Override Hearthstone Logs directory")
+	cmd.Flags().StringVar(&hearthstoneLogPath, "hearthstone-log-path", "", "Path to Hearthstone Logs directory (<path/to/root/log/folder>)")
+	cmd.Flags().StringVar(&legacyLogDir, "log-dir", "", "Override Hearthstone Logs directory")
+	_ = cmd.Flags().MarkHidden("log-dir")
+	_ = cmd.Flags().MarkDeprecated("log-dir", "use --hearthstone-log-path instead")
 	cmd.Flags().StringVar(&packCode, "pack", domain.DefaultLatestPackCode, "Target Hearthstone pack code")
 
 	return cmd

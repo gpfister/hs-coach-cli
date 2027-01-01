@@ -41,6 +41,7 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 
 		var activeLogFile string
 		var offset int64
+		initialAttachPending := true
 		waitingNotified := false
 		state := newParserState()
 
@@ -61,6 +62,7 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 			if resolved == "" {
 				activeLogFile = ""
 				offset = 0
+				initialAttachPending = false
 				if !waitingNotified {
 					waitingNotified = true
 					emitStatus(ctx, eventsCh, fmt.Sprintf("Waiting for Hearthstone logs at %s", logDir))
@@ -69,6 +71,12 @@ func (w *Watcher) Watch(ctx context.Context, logDir string) (<-chan domain.GameE
 				if resolved != activeLogFile {
 					activeLogFile = resolved
 					offset = 0
+					if initialAttachPending {
+						if initInfo, initErr := os.Stat(activeLogFile); initErr == nil {
+							offset = initInfo.Size()
+						}
+						initialAttachPending = false
+					}
 					waitingNotified = false
 					state.resetForSession()
 					emitStatus(ctx, eventsCh, fmt.Sprintf("Connected to Hearthstone log %s", activeLogFile))

@@ -73,6 +73,38 @@ func TestWatcherSessionDiscovery(t *testing.T) {
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
 
 	var connectedMsg string
+	for connectedMsg == "" {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected watcher error: %v", err)
+			}
+		case ev, ok := <-eventsCh:
+			if !ok {
+				t.Fatal("eventsCh closed before receiving connected status")
+			}
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				connectedMsg = ev.Message
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for session discovery status")
+		}
+	}
+
+	if !strings.Contains(connectedMsg, "Hearthstone_2027_01_01_13_08_24") {
+		t.Fatalf("expected connection to newer session, got status: %q", connectedMsg)
+	}
+
+	// Append a new event after initial attach and verify it is emitted from the newer session.
+	f, err := os.OpenFile(newLog, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("D 13:08:25.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=new-game-live\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
 	var gameStart domain.GameEvent
 	for gameStart.Type == "" {
 		select {
@@ -84,10 +116,7 @@ func TestWatcherSessionDiscovery(t *testing.T) {
 			if !ok {
 				t.Fatal("eventsCh closed before receiving game start")
 			}
-			switch ev.Type {
-			case domain.EventStatus:
-				connectedMsg = ev.Message
-			case domain.EventGameStart:
+			if ev.Type == domain.EventGameStart {
 				gameStart = ev
 			}
 		case <-ctx.Done():
@@ -95,10 +124,7 @@ func TestWatcherSessionDiscovery(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(connectedMsg, "Hearthstone_2027_01_01_13_08_24") {
-		t.Fatalf("expected connection to newer session, got status: %q", connectedMsg)
-	}
-	if gameStart.ReplayID != "new-game" {
+	if gameStart.ReplayID != "new-game-live" {
 		t.Fatalf("expected event from newer session, got ReplayID=%q", gameStart.ReplayID)
 	}
 }
@@ -106,7 +132,7 @@ func TestWatcherSessionDiscovery(t *testing.T) {
 func TestWatcherDirectPowerLogFallback(t *testing.T) {
 	logDir := t.TempDir()
 	directLog := filepath.Join(logDir, "Power.log")
-	if err := os.WriteFile(directLog, []byte("D 12:00:01 CREATE_GAME ReplayID=direct-1 FormatType=FT_STANDARD\n"), 0o644); err != nil {
+	if err := os.WriteFile(directLog, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,6 +141,34 @@ func TestWatcherDirectPowerLogFallback(t *testing.T) {
 
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected watcher error: %v", err)
+			}
+		case ev, ok := <-eventsCh:
+			if !ok {
+				t.Fatal("eventsCh closed")
+			}
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto appendDirect
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for direct Power.log connection")
+		}
+	}
+
+appendDirect:
+	f, err := os.OpenFile(directLog, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("D 12:00:01 CREATE_GAME ReplayID=direct-1 FormatType=FT_STANDARD\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
 
 	for {
 		select {
@@ -209,7 +263,7 @@ func TestWatcherLiveRestartSwitching(t *testing.T) {
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
 
-	// Wait for first session event.
+	// Wait for first session connection, then append session-1 event.
 	for {
 		select {
 		case err := <-errCh:
@@ -217,6 +271,16 @@ func TestWatcherLiveRestartSwitching(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				f, openErr := os.OpenFile(log1, os.O_APPEND|os.O_WRONLY, 0o644)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				if _, wErr := f.WriteString("D 10:00:01.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=session-1\n"); wErr != nil {
+					t.Fatal(wErr)
+				}
+				_ = f.Close()
+			}
 			if ev.Type == domain.EventGameStart && ev.ReplayID == "session-1" {
 				goto createSecondSession
 			}
@@ -272,7 +336,8 @@ func TestWatcherDeduplicatesPowerTaskList(t *testing.T) {
 		`D 13:00:02.0001000 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE`,
 	}, "\n") + "\n"
 
-	if err := os.WriteFile(filepath.Join(sessionDir, "Power.log"), []byte(lines), 0o644); err != nil {
+	logPath := filepath.Join(sessionDir, "Power.log")
+	if err := os.WriteFile(logPath, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -281,6 +346,26 @@ func TestWatcherDeduplicatesPowerTaskList(t *testing.T) {
 
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto appendPowerTaskList
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for connection")
+		}
+	}
+
+appendPowerTaskList:
+	if err := os.WriteFile(logPath, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var gameStarts, gameEnds int
 	for gameEnds == 0 {
@@ -338,7 +423,8 @@ func TestWatcherRealPowerLogLifecycle(t *testing.T) {
 		`D 13:08:28.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE`,
 	}, "\n") + "\n"
 
-	if err := os.WriteFile(filepath.Join(sessionDir, "Power.log"), []byte(lines), 0o644); err != nil {
+	logPath := filepath.Join(sessionDir, "Power.log")
+	if err := os.WriteFile(logPath, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -347,6 +433,26 @@ func TestWatcherRealPowerLogLifecycle(t *testing.T) {
 
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto appendRealPowerLog
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for connection")
+		}
+	}
+
+appendRealPowerLog:
+	if err := os.WriteFile(logPath, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var gameEvents []domain.GameEvent
 	for len(gameEvents) < 5 {
@@ -418,7 +524,8 @@ func TestWatcherFormatAndGameTypeExclusion(t *testing.T) {
 		`D 15:01:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=1`,
 	}, "\n") + "\n"
 
-	if err := os.WriteFile(filepath.Join(sessionDir, "Power.log"), []byte(lines), 0o644); err != nil {
+	logPath := filepath.Join(sessionDir, "Power.log")
+	if err := os.WriteFile(logPath, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -427,6 +534,26 @@ func TestWatcherFormatAndGameTypeExclusion(t *testing.T) {
 
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto appendFormatTest
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for connection")
+		}
+	}
+
+appendFormatTest:
+	if err := os.WriteFile(logPath, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var turns []domain.GameEvent
 	for len(turns) < 2 {
@@ -455,7 +582,7 @@ func TestWatcherFormatAndGameTypeExclusion(t *testing.T) {
 func TestWatcherPartialLineEOF(t *testing.T) {
 	logDir := t.TempDir()
 	logPath := filepath.Join(logDir, "Power.log")
-	if err := os.WriteFile(logPath, []byte("D 12:00:00.0000000 GameState.DebugPrintPower() - CREATE_"), 0o644); err != nil {
+	if err := os.WriteFile(logPath, []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -465,7 +592,7 @@ func TestWatcherPartialLineEOF(t *testing.T) {
 	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
 	eventsCh, errCh := watcher.Watch(ctx, logDir)
 
-	// Wait for connected status, ensuring partial line was not emitted.
+	// Wait for connected status, then write partial line.
 	for {
 		select {
 		case err := <-errCh:
@@ -474,6 +601,9 @@ func TestWatcherPartialLineEOF(t *testing.T) {
 			}
 		case ev := <-eventsCh:
 			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				if err := os.WriteFile(logPath, []byte("D 12:00:00.0000000 GameState.DebugPrintPower() - CREATE_"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				goto appendRest
 			}
 			if ev.Type == domain.EventGameStart {
@@ -529,5 +659,198 @@ func TestParseLogLine_AllFormatsAndTelemetry(t *testing.T) {
 	)
 	if !ok || evArena.Format != domain.FormatArena || evArena.Zone != "DECK" || evArena.ManaAvailable != 4 || evArena.DamageDealt != 6 {
 		t.Fatalf("unexpected Arena telemetry event: ok=%v ev=%+v", ok, evArena)
+	}
+}
+
+func TestWatcherInitialAttachSkipsHistoricalGames(t *testing.T) {
+	logDir := t.TempDir()
+	sessionDir := filepath.Join(logDir, "Hearthstone_2027_01_01_09_00_00")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	historical := strings.Join([]string{
+		`D 09:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=old-hist-1`,
+		`D 09:05:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE`,
+		`D 09:10:00.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=old-hist-2`,
+		`D 09:15:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE`,
+	}, "\n") + "\n"
+	logPath := filepath.Join(sessionDir, "Power.log")
+	if err := os.WriteFile(logPath, []byte(historical), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
+	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	// Wait for initial attach status.
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto verifyNoHistorical
+			}
+			if ev.Type != domain.EventStatus {
+				t.Fatalf("expected zero historical game events on initial attach, got %+v", ev)
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for initial attach")
+		}
+	}
+
+verifyNoHistorical:
+	time.Sleep(60 * time.Millisecond)
+	for {
+		select {
+		case ev := <-eventsCh:
+			if ev.Type != domain.EventStatus {
+				t.Fatalf("expected zero historical game events after initial attach, got %+v", ev)
+			}
+		default:
+			goto appendLive
+		}
+	}
+
+appendLive:
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("D 12:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=live-after-attach\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventGameStart {
+				if ev.ReplayID != "live-after-attach" {
+					t.Fatalf("expected ReplayID=live-after-attach, got %q", ev.ReplayID)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for newly appended game event")
+		}
+	}
+}
+
+func TestWatcherNewSessionFolderReadsFromOffsetZero(t *testing.T) {
+	logDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
+	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	// Wait for initial empty poll.
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Waiting for Hearthstone logs") {
+				goto createNewSession
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for initial waiting status")
+		}
+	}
+
+createNewSession:
+	newSession := filepath.Join(logDir, "Hearthstone_2027_01_01_16_00_00")
+	if err := os.MkdirAll(newSession, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join([]string{
+		`D 16:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=new-folder-game`,
+		`D 16:00:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(newSession, "Power.log"), []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawStart, sawEnd bool
+	for !sawStart || !sawEnd {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventGameStart && ev.ReplayID == "new-folder-game" {
+				sawStart = true
+			}
+			if ev.Type == domain.EventGameEnd && ev.ReplayID == "new-folder-game" {
+				sawEnd = true
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for events from new session folder (sawStart=%v sawEnd=%v)", sawStart, sawEnd)
+		}
+	}
+}
+
+func TestWatcherTruncationResetsOffset(t *testing.T) {
+	logDir := t.TempDir()
+	logPath := filepath.Join(logDir, "Power.log")
+	initial := strings.Repeat("D 10:00:00.0000000 GameState.DebugPrintPower() - NOISE\n", 10)
+	if err := os.WriteFile(logPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	watcher := logwatcher.NewWatcher(20 * time.Millisecond)
+	eventsCh, errCh := watcher.Watch(ctx, logDir)
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventStatus && strings.Contains(ev.Message, "Connected to Hearthstone log") {
+				goto truncateFile
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for connection")
+		}
+	}
+
+truncateFile:
+	// Truncate to smaller size than initial offset.
+	if err := os.WriteFile(logPath, []byte("D 11:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME ReplayID=after-trunc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		case ev := <-eventsCh:
+			if ev.Type == domain.EventGameStart && ev.ReplayID == "after-trunc" {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for event after truncation")
+		}
 	}
 }

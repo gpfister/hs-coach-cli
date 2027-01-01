@@ -151,3 +151,39 @@ func TestMonitorUseCase_RecordsAllFormatsAndDualEngineOrdering(t *testing.T) {
 		t.Errorf("expected wild-1 OTKType=SINGLE_SRC_GT_20, got %q", wildRec.OTKType)
 	}
 }
+
+func TestMonitorUseCase_DeterministicDeduplicationWithoutReplayID(t *testing.T) {
+	ts := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	events := []domain.GameEvent{
+		{ID: "ev-1", Type: domain.EventGameStart, Format: domain.FormatStandard, PackCode: "LATEST", Player: "Alice#1", Opponent: "Bob#2", Timestamp: ts},
+		{ID: "ev-2", Type: domain.EventCardPlayed, Format: domain.FormatStandard, PackCode: "LATEST", Turn: 1, Player: "Alice#1", ManaAvailable: 1, ManaSpent: 1, DamageDealt: 3, Timestamp: ts.Add(1 * time.Second)},
+		{ID: "ev-3", Type: domain.EventGameEnd, Format: domain.FormatStandard, PackCode: "LATEST", Turn: 1, Result: "WIN", Timestamp: ts.Add(2 * time.Second)},
+	}
+
+	sqlRepo, err := sqlite.Open("")
+	if err != nil {
+		t.Fatalf("sqlite.Open error: %v", err)
+	}
+	defer func() { _ = sqlRepo.Close() }()
+
+	// Run twice with identical events lacking ReplayID.
+	for i := 0; i < 2; i++ {
+		uc := usecase.NewMonitorUseCase(&fakeWatcher{events: events}, newFakeReplayRepo(), usecase.WithGameStore(sqlRepo))
+		if err := uc.Run(context.Background(), usecase.MonitorConfig{LocalDB: true}, nil); err != nil {
+			t.Fatalf("Run #%d returned error: %v", i+1, err)
+		}
+	}
+
+	var count int
+	if err := sqlRepo.DB().QueryRow(`SELECT COUNT(*) FROM games`).Scan(&count); err != nil {
+		t.Fatalf("count games error: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 deduplicated game row, got %d", count)
+	}
+
+	expectedID := usecase.DeterministicGameID(ts.UTC(), "Alice#1", "Bob#2", "STANDARD|LATEST|ev-1")
+	if _, err := sqlRepo.GetGame(context.Background(), expectedID); err != nil {
+		t.Fatalf("expected deterministic game_id %s in games.db: %v", expectedID, err)
+	}
+}

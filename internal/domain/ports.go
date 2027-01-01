@@ -68,3 +68,8 @@ type BinaryUpdater interface {
 	CurrentExecutablePath() (string, error)
 	ReplaceBinary(ctx context.Context, newBinaryPath string) error
 }
+
+// SignatureVerifier verifies the OS-native cryptographic signature of a downloaded binary.
+type SignatureVerifier interface {
+	VerifySignature(ctx context.Context, binaryPath string) error
+}

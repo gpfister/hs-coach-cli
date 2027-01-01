@@ -25,3 +25,12 @@ coverage.*
 .DS_Store
 .idea/
 .vscode/
+
+# Local code-signing keys & certificates
+.certs/
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
