@@ -1,0 +1,149 @@
+# Copyright (c) Greg PFISTER. FSL-1.1-MIT.
+
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Semver tag (x.y.z without leading v)"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate and extract release notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import re
+          import sys
+
+          tag = os.environ["RELEASE_TAG"]
+          with open("RELEASE_NOTES.md", "r", encoding="utf-8") as f:
+              content = f.read()
+
+          pattern = re.compile(
+              rf"^## Version {re.escape(tag)}\s*$\n(.*?)(?=^## Version |\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(content)
+          if not match:
+              print(f"Error: '## Version {tag}' section not found in RELEASE_NOTES.md", file=sys.stderr)
+              sys.exit(1)
+
+          body = match.group(1).strip()
+          if not body:
+              print(f"Error: '## Version {tag}' section in RELEASE_NOTES.md is empty", file=sys.stderr)
+              sys.exit(1)
+
+          out_path = os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md")
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(body + "\n")
+          print(f"Extracted release notes for version {tag} to {out_path}")
+          EOF
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Package binaries into zip archives and generate checksums
+        working-directory: dist
+        run: |
+          zip -j hscli-darwin-arm64.zip hscli-darwin-arm64
+          zip -j hscli-darwin-amd64.zip hscli-darwin-amd64
+          zip -j hscli-windows-amd64.zip hscli-windows-amd64.exe
+          sha256sum hscli-*.zip > checksums.txt
+          cat checksums.txt
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "${RELEASE_TAG}" \
+            --draft \
+            --title "v${RELEASE_TAG}" \
+            --notes-file "${RUNNER_TEMP}/release_notes.md"
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          gh release upload "${RELEASE_TAG}" \
+            dist/hscli-darwin-arm64.zip \
+            dist/hscli-darwin-amd64.zip \
+            dist/hscli-windows-amd64.zip \
+            dist/checksums.txt \
+            --clobber
+
+      - name: Publish release with semver latest evaluation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'EOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+
+          def parse_semver(value: str):
+              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value.strip())
+              if not m:
+                  return None
+              return tuple(int(part) for part in m.groups())
+
+          target_ver = parse_semver(tag)
+          if target_ver is None:
+              print(f"Error: invalid semver tag '{tag}'", file=sys.stderr)
+              sys.exit(1)
+
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100"],
+              text=True,
+          )
+          releases = json.loads(raw)
+
+          draft_id = None
+          has_higher_published = False
+
+          for rel in releases:
+              if rel.get("tag_name") == tag and rel.get("draft") is True:
+                  draft_id = rel["id"]
+                  continue
+              if rel.get("draft") is False:
+                  ver = parse_semver(rel.get("tag_name", ""))
+                  if ver is not None and ver > target_ver:
+                      has_higher_published = True
+
+          if draft_id is None:
+              print(f"Error: draft release for tag '{tag}' not found", file=sys.stderr)
+              sys.exit(1)
+
+          make_latest = "false" if has_higher_published else "true"
+          print(f"Publishing release {draft_id} (tag={tag}, make_latest={make_latest})")
+          subprocess.check_call([
+              "gh", "api", "-X", "PATCH",
+              f"repos/{repo}/releases/{draft_id}",
+              "-F", "draft=false",
+              "-f", f"make_latest={make_latest}",
+          ])
+          EOF

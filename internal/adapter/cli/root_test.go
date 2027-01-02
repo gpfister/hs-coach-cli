@@ -508,6 +508,7 @@ embedding_model = "toml-model"
 	t.Run("default config path discovered from HOME", func(t *testing.T) {
 		tmpHome := t.TempDir()
 		t.Setenv("HOME", tmpHome)
+		t.Setenv("USERPROFILE", tmpHome)
 		cfgDir := filepath.Join(tmpHome, ".config", "hscli")
 		if err := os.MkdirAll(cfgDir, 0o750); err != nil {
 			t.Fatalf("mkdir: %v", err)
